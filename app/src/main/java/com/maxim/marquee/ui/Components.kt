@@ -503,7 +503,7 @@ fun Backdrop(url: String?, modifier: Modifier = Modifier, wide: Boolean = false,
         shown = url
     }
     Box(modifier) {
-        Crossfade(targetState = shown, animationSpec = tween(260), label = "backdrop") { u ->
+        Crossfade(targetState = shown, animationSpec = tween(if (Nav.keyHeld) 0 else 140), label = "backdrop") { u ->
             if (u != null) {
                 AsyncImage(
                     model = u,
@@ -640,7 +640,7 @@ fun TitleArt(meta: MetaItem, modifier: Modifier = Modifier, big: Boolean = true,
         // Some logos are black (made for light pages): those are shown white, like on Netflix.
         var dark by remember(url) { mutableStateOf(darkLogos[url] == true) }
         val request = remember(url) {
-            coil.request.ImageRequest.Builder(ctx).data(url).allowHardware(false).build()
+            coil.request.ImageRequest.Builder(ctx).data(url).allowHardware(darkLogos[url] != null).build()
         }
         AsyncImage(
             model = request,
@@ -981,16 +981,30 @@ private fun isDarkLogo(b: android.graphics.Bitmap): Boolean = try {
     false
 }
 
-/** Soft white light around a focused card (drawn only for the one card that has focus). */
+/** Lightweight GPU-native outer glow around the focused card (avoids expensive software shadow blur layers). */
 private fun Modifier.focusGlow(shape: Shape): Modifier = this.drawWithCache {
     val outline = shape.createOutline(size, layoutDirection, this)
-    val radius = (outline as? androidx.compose.ui.graphics.Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x ?: 0f
-    val blur = 14.dp.toPx()
-    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
-        setShadowLayer(blur, 0f, 0f, android.graphics.Color.argb(150, 255, 255, 255))
-    }
+    val r = (outline as? androidx.compose.ui.graphics.Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x ?: 0f
+    val cr1 = androidx.compose.ui.geometry.CornerRadius(r + 3.dp.toPx(), r + 3.dp.toPx())
+    val cr2 = androidx.compose.ui.geometry.CornerRadius(r + 6.dp.toPx(), r + 6.dp.toPx())
+    val s1 = Stroke(width = 3.dp.toPx())
+    val s2 = Stroke(width = 6.dp.toPx())
+    val pad1 = 1.5.dp.toPx()
+    val pad2 = 4.dp.toPx()
     onDrawBehind {
-        drawContext.canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, radius, radius, paint)
+        drawRoundRect(
+            color = Color(0x38FFFFFF),
+            topLeft = Offset(-pad2, -pad2),
+            size = androidx.compose.ui.geometry.Size(size.width + pad2 * 2, size.height + pad2 * 2),
+            cornerRadius = cr2,
+            style = s2,
+        )
+        drawRoundRect(
+            color = Color(0x70FFFFFF),
+            topLeft = Offset(-pad1, -pad1),
+            size = androidx.compose.ui.geometry.Size(size.width + pad1 * 2, size.height + pad1 * 2),
+            cornerRadius = cr1,
+            style = s1,
+        )
     }
 }

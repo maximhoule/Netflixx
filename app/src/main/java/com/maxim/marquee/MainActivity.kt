@@ -87,11 +87,18 @@ class MainActivity : ComponentActivity() {
             runOnUiThread { model.av1Hardware = av1 }
         }.start()
         setContent { AppRoot(model) { finish() } }
-        // Once a minute: if the app has sat idle a while, quietly freshen the rows.
+        // Once a minute: quietly freshen idle rows, and refresh live Sports every 3 minutes while on the Sports tab.
         lifecycleScope.launch {
+            var minute = 0
             while (true) {
                 kotlinx.coroutines.delay(60_000)
-                if (isForeground) runCatching { model.idleTick() }
+                minute++
+                if (isForeground) {
+                    runCatching { model.idleTick() }
+                    if (model.tab == Tab.SPORTS && minute % 3 == 0 && model.stack.isEmpty() && model.loading == null) {
+                        runCatching { model.refreshSports(force = false) }
+                    }
+                }
             }
         }
         // "Who's watching?" when the app opens and there's more than one profile.
@@ -102,6 +109,9 @@ class MainActivity : ComponentActivity() {
         }
         profileChosen = true
         unwatchNetwork = com.maxim.marquee.data.Net.watch(this) { up -> runOnUiThread { model.onNetwork(up) } }
+        intent?.data?.takeIf { it.scheme == "marquee" && it.host == "watch" }?.let { uri ->
+            if (model.loggedIn) model.openWatchDeepLink(uri)
+        }
     }
 
     override fun onDestroy() {
@@ -188,6 +198,11 @@ class MainActivity : ComponentActivity() {
             model.stack.add(Screen.Streams(PlayReq("movie", id, id, intent.getStringExtra("name") ?: id, null, intent.getStringExtra("art"))))
             return
         }
+        intent.data?.takeIf { it.scheme == "marquee" && it.host == "watch" }?.let { uri ->
+            while (model.back()) Unit
+            if (model.loggedIn) model.openWatchDeepLink(uri)
+            return
+        }
         intent.getStringExtra("tab")?.let { name ->
             Tab.entries.firstOrNull { it.name.equals(name, true) }?.let { t ->
                 while (model.back()) Unit
@@ -251,6 +266,7 @@ fun AppRoot(model: AppModel, exit: () -> Unit) {
                         is Screen.PhoneSetup -> com.maxim.marquee.ui.PhoneSetupScreen(model)
                         is Screen.TraktActivate -> com.maxim.marquee.ui.TraktActivateScreen(model)
                         is Screen.Trailer -> com.maxim.marquee.ui.TrailerScreen(model, top)
+                        is Screen.Person -> com.maxim.marquee.ui.PersonScreen(model, top)
                         is Screen.Problem -> ProblemScreen(model, top)
                         is Screen.SeeAll -> com.maxim.marquee.ui.SeeAllScreen(model, top)
                     }

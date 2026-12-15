@@ -91,6 +91,8 @@ sealed class Screen {
         val grid = LazyGridState()
         var focus = 0
     }
+    /** Cast or director filmography page (TMDB when configured, else addon search). */
+    data class Person(val name: String) : Screen()
     /** A friendly explanation when something goes wrong, with ways forward. */
     data class Problem(val kind: Kind, val message: String? = null, val req: PlayReq? = null) : Screen() {
         enum class Kind { OFFLINE, NO_SOURCES, SERVICE, PLAYBACK }
@@ -235,6 +237,9 @@ class AppModel(private val activity: MainActivity) {
     )
     /** The Sports tab only shows up when your addons have sports or live TV catalogs. */
     var hasSports by mutableStateOf(false)
+    var sportsRefreshing by mutableStateOf(false)
+    var sportsUpdatedAt by mutableStateOf(0L)
+    var sportsVersion by mutableIntStateOf(0)
 
     /** Side-menu entries, in order. */
     val tabs: List<Tab> get() = Tab.entries.filter { it != Tab.SPORTS || hasSports }
@@ -652,7 +657,8 @@ class AppModel(private val activity: MainActivity) {
             if (Repo.addons.isNotEmpty()) defs += catalogRows
             // After your usual rows, not in front of them.
             defs += embyRows
-            b.reset(defs.filter { it.title.lowercase() !in hidden || it.source is RowSource.Continue })
+            val visible = defs.filter { it.title.lowercase() !in hidden || it.source is RowSource.Continue }
+            b.reset(applyRowOrdering(visible))
             b.signature = sig
             if (b.withContinue) {
                 b.rowItems["continue"] = continueItems()
@@ -730,28 +736,34 @@ class AppModel(private val activity: MainActivity) {
             is RowSource.Cat -> {
                 scope.launch {
                     val parts = listOf(src.addon to src.catalog) + src.more
-                    // 1. Last session's copy from disk: the row appears instantly.
-                    val cached = parts.map { (a, c) -> async { Repo.catalog(a, c, cachedOnly = true) } }.awaitAll()
-                        .flatten().distinctBy { it.id }
+                    val isSports = b.sportsOnly
+                    val cached = if (isSports) emptyList() else {
+                        parts.map { (a, c) -> async { Repo.catalog(a, c, cachedOnly = true) } }.awaitAll()
+                            .flatten().distinctBy { it.id }
+                    }
                     if (cached.isNotEmpty() && b.loaded[row.key] != true) {
                         b.rowItems[row.key] = cached.map { CardItem(it) }
                         b.loaded[row.key] = true
                         afterRowLoaded(b)
                         if (preloadPosters) preloadPosters(cached)
                     }
-                    // 2. Fresh copy from the addon. Swapped in unless you're browsing that row right now.
-                    // A slow addon gets 20 seconds; after that the row gives up instead of loading forever.
-                    val requests = parts.map { (a, c) -> AppScope.async { Repo.catalog(a, c) } }
+                    val requests = parts.map { (a, c) -> AppScope.async { Repo.catalog(a, c, freshOnly = isSports) } }
                     val fresh = requests.map { d -> withTimeoutOrNull(20_000) { d.await() } ?: emptyList() }
                         .flatten().distinctBy { it.id }
+                    val cards = if (isSports) applyPinnedTeams(fresh) else fresh.map { CardItem(it) }
                     val browsingRow = b.lastFocusKey?.startsWith(row.key + "#") == true
-                    if (fresh.isNotEmpty() && fresh.map { it.id } != cached.map { it.id } && (cached.isEmpty() || !browsingRow)) {
-                        b.rowItems[row.key] = fresh.map { CardItem(it) }
+                    if (cards.isNotEmpty() && (isSports || fresh.map { it.id } != cached.map { it.id }) && (cached.isEmpty() || isSports || !browsingRow)) {
+                        b.rowItems[row.key] = cards
                         if (preloadPosters) preloadPosters(fresh)
                     }
                     if (b.loaded[row.key] != true) {
-                        b.rowItems[row.key] = fresh.map { CardItem(it) }
+                        b.rowItems[row.key] = cards
                         b.loaded[row.key] = true
+                    }
+                    if (isSports) {
+                        sportsUpdatedAt = System.currentTimeMillis()
+                        sportsVersion++
+                        if (cards.isEmpty()) b.requested.remove(row.key)
                     }
                     afterRowLoaded(b)
                 }
@@ -878,6 +890,138 @@ class AppModel(private val activity: MainActivity) {
         }
         tab = t
         contentFocusTick++
+        if (t == Tab.SPORTS) {
+            val sb = browse.getValue(Tab.SPORTS)
+            val stale = System.currentTimeMillis() - sportsUpdatedAt > 45_000L
+            val allEmpty = sb.rows.isNotEmpty() && sb.rows.all { sb.rowItems[it.key].isNullOrEmpty() }
+            if (stale || allEmpty) refreshSports(force = allEmpty)
+        }
+    }
+
+    /** Forces a network-fresh reload of every Sports catalog row without relying on HTTP cache. */
+    fun refreshSports(force: Boolean = true) {
+        val sb = browse.getValue(Tab.SPORTS)
+        if (sb.rows.isEmpty()) {
+            rebuildRows(force = true)
+            if (sb.rows.isEmpty()) return
+        }
+        if (sportsRefreshing && !force) return
+        sportsRefreshing = true
+        scope.launch {
+            try {
+                val defs = sb.rows.toList()
+                val gate = kotlinx.coroutines.sync.Semaphore(4)
+                defs.map { row ->
+                    async {
+                        val src = row.source as? RowSource.Cat ?: return@async
+                        gate.acquire()
+                        try {
+                            val parts = listOf(src.addon to src.catalog) + src.more
+                            val fresh = parts.map { (a, c) ->
+                                withTimeoutOrNull(20_000) { Repo.catalog(a, c, freshOnly = true) } ?: emptyList()
+                            }.flatten().distinctBy { it.id }
+                            val cards = applyPinnedTeams(fresh)
+                            sb.rowItems[row.key] = cards
+                            sb.loaded[row.key] = true
+                            if (cards.isNotEmpty()) sb.requested.add(row.key) else sb.requested.remove(row.key)
+                        } finally {
+                            gate.release()
+                        }
+                    }
+                }.awaitAll()
+                sportsUpdatedAt = System.currentTimeMillis()
+                sportsVersion++
+                afterRowLoaded(sb)
+                if (force && tab == Tab.SPORTS) {
+                    val count = sb.rowItems.values.sumOf { it.size }
+                    toast(if (count > 0) "Sports refreshed ($count events)" else "Sports refreshed · no live events yet")
+                }
+            } finally {
+                sportsRefreshing = false
+            }
+        }
+    }
+
+    private fun applyPinnedTeams(items: List<MetaItem>): List<CardItem> {
+        val pins = Store.pinnedTeams.map { it.lowercase() }
+        if (pins.isEmpty()) return items.map { CardItem(it) }
+        val (matched, rest) = items.partition { m ->
+            val hay = "${m.name} ${m.description ?: ""}".lowercase()
+            pins.any { hay.contains(it) }
+        }
+        return matched.map { CardItem(it, badge = "★ PINNED") } + rest.map { CardItem(it) }
+    }
+
+    fun sportsGames(): List<Triple<String, String, CardItem>> {
+        val sb = browse.getValue(Tab.SPORTS)
+        val out = ArrayList<Triple<String, String, CardItem>>()
+        val seen = HashSet<String>()
+        sb.rows.forEach { row ->
+            sb.rowItems[row.key].orEmpty().forEach { card ->
+                if (seen.add(card.meta.id)) out += Triple(row.title, card.meta.type, card)
+            }
+        }
+        return out
+    }
+
+    fun lastLiveGame(): CardItem? = runCatching {
+        val o = Store.lastLiveGameJson?.let { org.json.JSONObject(it) } ?: return null
+        val id = o.optString("metaId", "")
+        val name = o.optString("name", "")
+        if (id.isBlank() || name.isBlank()) return null
+        val type = o.optString("type", "tv")
+        val poster = o.optString("poster").takeIf { it.isNotBlank() }
+        CardItem(MetaItem(id = id, type = type, name = name, poster = poster), videoId = o.optString("videoId", id), badge = "LAST GAME")
+    }.getOrNull()
+
+    fun resumeLastLiveGame() {
+        val g = lastLiveGame() ?: return
+        play(PlayReq(g.meta.type, g.meta.id, g.videoId ?: g.meta.id, g.meta.name, g.meta.poster, g.meta.backdropUrl, null))
+    }
+
+    fun togglePinnedTeam(rawName: String) {
+        val keyword = rawName.substringBefore(" vs ").substringBefore(" @ ").substringBefore(" - ").trim().take(28)
+        if (keyword.isBlank()) return
+        val cur = Store.pinnedTeams.toMutableList()
+        val idx = cur.indexOfFirst { it.equals(keyword, ignoreCase = true) }
+        if (idx >= 0) {
+            cur.removeAt(idx)
+            Store.pinnedTeams = cur
+            toast("Unpinned \"$keyword\"")
+        } else {
+            cur += keyword
+            Store.pinnedTeams = cur
+            toast("Pinned \"$keyword\" to front of Sports")
+        }
+        val sb = browse.getValue(Tab.SPORTS)
+        sb.rows.forEach { r ->
+            sb.rowItems[r.key]?.let { list -> sb.rowItems[r.key] = applyPinnedTeams(list.map { it.meta }) }
+        }
+        sportsVersion++
+    }
+
+    fun isTeamPinned(rawName: String): Boolean {
+        val hay = rawName.lowercase()
+        return Store.pinnedTeams.any { hay.contains(it.lowercase()) }
+    }
+
+    fun openPerson(name: String) {
+        val clean = name.trim()
+        if (clean.isNotEmpty()) stack.add(Screen.Person(clean))
+    }
+
+    fun openWatchDeepLink(uri: Uri) {
+        val t = uri.getQueryParameter("type") ?: return
+        val id = uri.getQueryParameter("id") ?: return
+        val vid = uri.getQueryParameter("videoId") ?: id
+        val title = uri.getQueryParameter("name") ?: id
+        scope.launch {
+            val full = Repo.meta(t, id)
+            val meta = full ?: MetaItem(id = id, type = t, name = title)
+            val ep = full?.videos?.firstOrNull { it.id == vid }
+            val req = if (ep != null) reqFor(meta, ep) else PlayReq(t, id, vid, meta.name, meta.poster, meta.backdropUrl, null)
+            play(req)
+        }
     }
 
     fun openDetail(m: MetaItem) {
@@ -1052,6 +1196,7 @@ class AppModel(private val activity: MainActivity) {
     fun refreshContinue() {
         localVersion++
         val items = continueItems()
+        AppScope.launch { com.maxim.marquee.data.WatchNext.sync(activity.applicationContext, items) }
         val prog = items.mapNotNull { c -> c.progress?.takeIf { it < 0.97f }?.let { c.meta.id to it } }.toMap()
         if (prog != progressByMeta) progressByMeta = prog
         browse.values.filter { it.withContinue }.forEach { b ->
@@ -1364,7 +1509,11 @@ class AppModel(private val activity: MainActivity) {
     private fun streamsFor(type: String, videoId: String): Deferred<List<StreamItem>> {
         val k = "$type/$videoId"
         val now = System.currentTimeMillis()
-        streamCache[k]?.let { (t, d) -> if (now - t < 10 * 60_000 && !d.isCancelled) return d }
+        val ttlMs = if (Repo.isLiveType(type)) 60_000L else 10 * 60_000L
+        streamCache[k]?.let { (t, d) ->
+            val emptyCompleted = d.isCompleted && runCatching { d.getCompleted().isEmpty() }.getOrDefault(false)
+            if (now - t < ttlMs && !d.isCancelled && !emptyCompleted) return d
+        }
         val d = scope.async {
             try {
                 Repo.bestStreams(type, videoId)
@@ -1508,11 +1657,41 @@ class AppModel(private val activity: MainActivity) {
             return
         }
         pending = p
+        val sourcesJson = org.json.JSONArray().apply {
+            p.streams.take(20).forEach { st ->
+                val ho = org.json.JSONObject().apply { st.headers.forEach { (k, v) -> put(k, v) } }
+                put(
+                    org.json.JSONObject()
+                        .put("name", st.name)
+                        .put("title", st.title)
+                        .put("url", st.url)
+                        .put("headers", ho)
+                        .put("embyId", st.embyId ?: "")
+                        .put("fileName", st.fileName ?: ""),
+                )
+            }
+        }
+        val channelsJson = org.json.JSONArray().apply {
+            if (Repo.isLiveType(p.req.type) || hasSports) {
+                sportsGames().take(40).forEach { (rowTitle, chType, card) ->
+                    put(
+                        org.json.JSONObject()
+                            .put("type", chType)
+                            .put("id", card.meta.id)
+                            .put("name", card.meta.name)
+                            .put("row", rowTitle),
+                    )
+                }
+            }
+        }
         activity.playerLauncher.launch(
             PlayerActivity.intent(activity, p.req, s, subs, start, next, season, p.autoChain)
                 .putExtra("part", part).putExtra("parts", parts).putExtra("runtime", partLen)
                 .putExtra("sourceKey", s.sourceKey)
                 .putExtra("sizeMb", s.quality.sizeMb ?: 0.0)
+                .putExtra("sources", sourcesJson.toString())
+                .putExtra("sourceIndex", p.index)
+                .putExtra("channels", channelsJson.toString())
                 .apply {
                     if (group != null && partLen > 0) {
                         putExtra("groupNextKnown", true).putExtra("groupParts", group.size).putExtra("partLen", partLen)
@@ -1612,6 +1791,7 @@ class AppModel(private val activity: MainActivity) {
                     loading = p.req
                     playJob = scope.launch { launchStream(p.copy(index = p.index + 1, attempts = p.attempts + 1, httpCodes = codes)) }
                 } else {
+                    streamCache.remove("${p.req.type}/${p.req.videoId}")
                     val refused = codes.any { it == 401 || it == 402 || it == 403 }
                     showProblem(
                         when {
@@ -1773,6 +1953,62 @@ class AppModel(private val activity: MainActivity) {
         rebuildRows(force = true)
     }
 
+    private fun applyRowOrdering(defs: List<RowModel>): List<RowModel> {
+        val pinned = Store.pinnedRows
+        val order = Store.rowOrder
+        if (pinned.isEmpty() && order.isEmpty()) return defs
+        val fixedTop = defs.filter { it.source is RowSource.Continue || it.source is RowSource.NewEpisodes }
+        val movable = defs.filterNot { it.source is RowSource.Continue || it.source is RowSource.NewEpisodes }
+        val orderIdx = order.withIndex().associate { it.value to it.index }
+        val pinnedIdx = pinned.withIndex().associate { it.value to it.index }
+        val sorted = movable.sortedWith(
+            compareBy<RowModel>(
+                { pinnedIdx[it.title.lowercase()] ?: Int.MAX_VALUE },
+                { orderIdx[it.title.lowercase()] ?: Int.MAX_VALUE },
+            ),
+        )
+        return fixedTop + sorted
+    }
+
+    fun isRowPinned(title: String): Boolean = title.lowercase() in Store.pinnedRows
+
+    fun togglePinRow(title: String) {
+        val key = title.lowercase()
+        val cur = Store.pinnedRows.toMutableList()
+        if (cur.remove(key)) {
+            toast("Unpinned \"$title\"")
+        } else {
+            cur.add(0, key)
+            toast("Pinned \"$title\" to top")
+        }
+        Store.pinnedRows = cur
+        rebuildRows(force = true)
+    }
+
+    fun moveRow(b: BrowseState?, title: String, delta: Int) {
+        val key = title.lowercase()
+        val currentTitles = (b?.rows ?: browse.getValue(Tab.HOME).rows)
+            .filterNot { it.source is RowSource.Continue || it.source is RowSource.NewEpisodes }
+            .map { it.title.lowercase() }
+            .toMutableList()
+        val idx = currentTitles.indexOf(key)
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, currentTitles.lastIndex)
+        if (target == idx) return
+        currentTitles.removeAt(idx)
+        currentTitles.add(target, key)
+        Store.rowOrder = currentTitles
+        rebuildRows(force = true)
+        toast(if (delta < 0) "Moved \"$title\" up" else "Moved \"$title\" down")
+    }
+
+    fun resetRowOrder() {
+        Store.pinnedRows = emptyList()
+        Store.rowOrder = emptyList()
+        rebuildRows(force = true)
+        toast("Row order reset")
+    }
+
     fun setEmbyRows(mode: Int) {
         Store.embyRows = mode
         rebuildRows(force = true)
@@ -1887,6 +2123,39 @@ class AppModel(private val activity: MainActivity) {
     suspend fun applySetup(form: Map<String, String>): String {
         val lines = mutableListOf<String>()
         fun v(k: String) = form[k]?.trim()?.takeIf { it.isNotEmpty() }
+        v("tv_search")?.let { q ->
+            withContext(Dispatchers.Main) {
+                searchQuery = q
+                searchedQuery = ""
+                stack.clear()
+                tab = Tab.SEARCH
+            }
+            return "✓ Searching on TV for \"$q\""
+        }
+        if (form.containsKey("pinned_teams") && !form.containsKey("stremio_email") && !form.containsKey("backup_json")) {
+            val teams = form["pinned_teams"].orEmpty().split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+            Store.pinnedTeams = teams
+            withContext(Dispatchers.Main) {
+                val sb = browse.getValue(Tab.SPORTS)
+                sb.rows.forEach { r ->
+                    sb.rowItems[r.key]?.let { list -> sb.rowItems[r.key] = applyPinnedTeams(list.map { it.meta }) }
+                }
+                sportsVersion++
+            }
+            return if (teams.isEmpty()) "✓ Cleared pinned teams" else "✓ Pinned teams saved: ${teams.joinToString(", ")}"
+        }
+        v("backup_json")?.let { raw ->
+            return try {
+                val msg = Store.importBackupJson(raw)
+                withContext(Dispatchers.Main) {
+                    rebuildRows(force = true)
+                    refreshContinue()
+                }
+                msg
+            } catch (e: Exception) {
+                "✗ Invalid backup JSON: ${e.message}"
+            }
+        }
         val email = v("stremio_email"); val pw = form["stremio_password"]
         if (email != null && !pw.isNullOrEmpty()) {
             try {

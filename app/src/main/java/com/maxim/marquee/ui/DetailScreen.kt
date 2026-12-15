@@ -182,15 +182,32 @@ fun DetailScreen(model: AppModel, s: Screen.Detail) {
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
             }
-            val people = listOfNotNull(
-                meta.genres.take(3).joinToString(", ").takeIf { it.isNotEmpty() }?.let { "Genres" to it },
-                meta.cast.take(3).joinToString(", ").takeIf { it.isNotEmpty() }?.let { "Starring" to it },
-            )
-            people.forEach { (label, value) ->
-                Spacer(Modifier.height(if (label == "Genres") 12.dp else 3.dp))
+            if (meta.genres.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
                 Row {
-                    Text("$label: ", color = Color(0xFF8C8C8C), fontSize = 13.sp)
-                    Text(value, color = Color(0xFFCFCFCF), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Genres: ", color = Color(0xFF8C8C8C), fontSize = 13.sp)
+                    Text(meta.genres.take(3).joinToString(", "), color = Color(0xFFCFCFCF), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (meta.cast.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Cast:", color = Color(0xFF8C8C8C), fontSize = 13.sp)
+                    meta.cast.take(3).forEach { actor ->
+                        Tile(shape = RoundedCornerShape(14.dp), focusedScale = 1.05f, border = false, onClick = { model.openPerson(actor) }) { f ->
+                            Text(
+                                actor,
+                                color = if (f) Color.Black else Color(0xFFE0E0E0),
+                                fontSize = 12.sp,
+                                fontWeight = if (f) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .background(if (f) Color.White else Color(0x26FFFFFF), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
             Spacer(Modifier.weight(1f))

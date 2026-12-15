@@ -113,4 +113,50 @@ object Tmdb {
         }.awaitAll().filterNotNull()
         if (metas.size < 2) null else Collection(coll.str("name") ?: "Collection", metas)
     }
+
+    data class PersonCredits(val name: String, val bio: String?, val photo: String?, val credits: List<MetaItem>)
+
+    private val personCache = android.util.LruCache<String, PersonCredits>(40)
+
+    /** Looks up a cast or crew member on TMDB and returns their top movies and shows (with IMDb ids). */
+    suspend fun personCredits(name: String): PersonCredits? = coroutineScope {
+        val q = name.trim()
+        if (!configured || q.isEmpty()) return@coroutineScope null
+        personCache.get(q.lowercase())?.let { return@coroutineScope it }
+        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+        val hit = get("/search/person?query=$enc")?.arr("results").objects().firstOrNull() ?: return@coroutineScope null
+        val pid = hit.long("id") ?: return@coroutineScope null
+        val detail = get("/person/$pid?append_to_response=combined_credits") ?: return@coroutineScope null
+        val photo = detail.str("profile_path")?.let { "https://image.tmdb.org/t/p/w342$it" }
+        val bio = detail.str("biography")?.takeIf { it.isNotBlank() }
+        val cc = detail.obj("combined_credits")
+        val raw = (cc?.arr("cast").objects().orEmpty() + cc?.arr("crew").objects().orEmpty())
+            .filter { (it.str("media_type") == "movie" || it.str("media_type") == "tv") && !it.str("poster_path").isNullOrBlank() }
+            .distinctBy { "${it.str("media_type")}:${it.long("id")}" }
+            .sortedByDescending { it.optDouble("popularity", 0.0) }
+            .take(24)
+        val metas = raw.map { item ->
+            async {
+                val mt = item.str("media_type") ?: return@async null
+                val tid = item.long("id") ?: return@async null
+                val appType = if (mt == "tv") "series" else "movie"
+                val tt = get("/$mt/$tid/external_ids")?.str("imdb_id") ?: return@async null
+                if (!tt.startsWith("tt")) return@async null
+                val title = item.str("title") ?: item.str("name") ?: return@async null
+                val date = item.str("release_date") ?: item.str("first_air_date")
+                val vote = item.optDouble("vote_average", 0.0).takeIf { it > 0.0 }?.let { String.format(java.util.Locale.US, "%.1f", it) }
+                MetaItem(
+                    id = tt,
+                    type = appType,
+                    name = title,
+                    poster = item.str("poster_path")?.let { "https://image.tmdb.org/t/p/w342$it" },
+                    background = item.str("backdrop_path")?.let { "https://image.tmdb.org/t/p/w1280$it" },
+                    releaseInfo = date?.take(4),
+                    imdbRating = vote,
+                    description = item.str("overview"),
+                )
+            }
+        }.awaitAll().filterNotNull().distinctBy { it.id }
+        PersonCredits(detail.str("name") ?: q, bio, photo, metas).also { personCache.put(q.lowercase(), it) }
+    }
 }

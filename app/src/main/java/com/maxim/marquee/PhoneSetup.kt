@@ -5,6 +5,7 @@ import android.graphics.Color
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.maxim.marquee.data.Store
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,9 +24,11 @@ import java.net.SocketTimeoutException
 import java.net.URLDecoder
 
 /**
- * "Set up from your phone": while the setup screen is open, the TV serves a small web page on
- * your home network. Scan the QR code, fill in the form on your phone, and the TV signs in.
- * Nothing leaves your network; the server stops as soon as you leave the screen.
+ * Local phone companion web page served on your home network while the Phone Setup screen is open:
+ * - Type-to-Search directly on your TV
+ * - Edit pinned sports teams / leagues
+ * - Download or restore a JSON settings/progress backup
+ * - Sign in to Stremio, Emby, Trakt and TMDB without the remote
  */
 class PhoneSetup(private val ctx: android.content.Context, private val onSubmit: suspend (Map<String, String>) -> String) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -77,8 +80,23 @@ class PhoneSetup(private val ctx: android.content.Context, private val onSubmit:
             }
             val method = requestLine.substringBefore(' ')
             val path = requestLine.split(' ').getOrNull(1) ?: "/"
+            val out = s.getOutputStream()
+
+            if (method == "GET" && path.startsWith("/backup.json")) {
+                val json = Store.exportBackupJson().toByteArray(Charsets.UTF_8)
+                out.write(
+                    ("HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/json; charset=utf-8\r\n" +
+                        "Content-Disposition: attachment; filename=\"marquee-backup.json\"\r\n" +
+                        "Content-Length: ${json.size}\r\nConnection: close\r\n\r\n").toByteArray(),
+                )
+                out.write(json)
+                out.flush()
+                return
+            }
+
             val html = if (method == "POST") {
-                val buf = CharArray(length.coerceAtMost(64_000))
+                val buf = CharArray(length.coerceAtMost(256_000))
                 var read = 0
                 while (read < buf.size) {
                     val n = input.read(buf, read, buf.size - read)
@@ -87,7 +105,6 @@ class PhoneSetup(private val ctx: android.content.Context, private val onSubmit:
                 }
                 val form = parseForm(String(buf, 0, read))
                 val done = CompletableDeferred<String>()
-                // Run the sign-ins on the app side and report back to the phone.
                 CoroutineScope(Dispatchers.Main).launch {
                     done.complete(runCatching { onSubmit(form) }.getOrElse { "Something went wrong: ${it.message}" })
                 }
@@ -99,7 +116,6 @@ class PhoneSetup(private val ctx: android.content.Context, private val onSubmit:
                 page(null)
             }
             val body = html.toByteArray(Charsets.UTF_8)
-            val out = s.getOutputStream()
             out.write(
                 ("HTTP/1.1 ${if (html.isEmpty()) "404 Not Found" else "200 OK"}\r\n" +
                     "Content-Type: text/html; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")
@@ -117,21 +133,45 @@ class PhoneSetup(private val ctx: android.content.Context, private val onSubmit:
             URLDecoder.decode(k, "UTF-8") to URLDecoder.decode(kv.substringAfter('=', ""), "UTF-8")
         }.toMap()
 
-    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
-    private fun page(result: String?): String = """<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Marquee setup</title>
+    private fun page(result: String?): String {
+        val teams = esc(Store.pinnedTeams.joinToString(", "))
+        return """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Marquee Companion</title>
 <style>
 body{font-family:-apple-system,system-ui,Roboto,sans-serif;background:#111;color:#eee;margin:0;padding:20px;max-width:560px;margin:auto}
-h1{color:#e21b2d;font-size:28px;margin:8px 0 4px}h2{font-size:18px;margin:26px 0 6px}
+h1{color:#e21b2d;font-size:28px;margin:8px 0 4px}h2{font-size:18px;margin:16px 0 6px}
 p,li{color:#aaa;font-size:14px;line-height:1.45}label{display:block;font-size:13px;color:#bbb;margin:10px 0 4px}
-input{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #444;background:#1c1c1c;color:#fff;font-size:16px}
-button{margin:28px 0 40px;width:100%;padding:15px;border:0;border-radius:8px;background:#e21b2d;color:#fff;font-size:17px;font-weight:600}
-.card{background:#1a1a1a;border-radius:10px;padding:4px 16px 14px;margin-top:12px}.ok{background:#16351c;color:#bfe8c4;padding:14px;border-radius:8px;white-space:pre-line}
+input,textarea{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #444;background:#1c1c1c;color:#fff;font-size:16px}
+textarea{min-height:90px;font-family:ui-monospace,monospace;font-size:12px}
+button,.btn{margin:14px 0 6px;width:100%;padding:13px;border:0;border-radius:8px;background:#e21b2d;color:#fff;font-size:16px;font-weight:600;display:block;text-align:center;text-decoration:none;box-sizing:border-box}
+.btn-sec{background:#2a2a2a;color:#eee}
+.card{background:#1a1a1a;border-radius:10px;padding:6px 16px 16px;margin-top:14px}
+.ok{background:#16351c;color:#bfe8c4;padding:14px;border-radius:8px;white-space:pre-line;margin-top:12px}
 a{color:#7ab7ff}
 </style></head><body>
-<h1>MARQUEE</h1><p>Fill in only what you want to set up; leave the rest empty.</p>
+<h1>MARQUEE</h1><p>Type to search on your TV, pin favorite teams, back up settings, or sign in.</p>
 ${if (result != null) "<div class=\"ok\">${esc(result)}</div>" else ""}
+
+<form method="post">
+<div class="card"><h2>Search on TV</h2>
+<label>Movie, series, actor or game</label><input name="tv_search" placeholder="e.g. Canadiens, Severance, Dune" autofocus>
+<button type="submit">Search on TV</button></div></form>
+
+<form method="post">
+<div class="card"><h2>Pinned sports teams &amp; leagues</h2>
+<p>Comma-separated names. Matching games float to the front of every Sports row.</p>
+<label>Teams / leagues</label><input name="pinned_teams" value="$teams" placeholder="Canadiens, NHL, PWHL, NBA">
+<button type="submit">Save pinned teams</button></div></form>
+
+<form method="post">
+<div class="card"><h2>Backup &amp; Restore</h2>
+<p>Save or restore your settings, hidden/pinned rows, pinned teams and local watch progress.</p>
+<a class="btn btn-sec" href="/backup.json">Download backup JSON</a>
+<label>Paste backup JSON to restore</label><textarea name="backup_json" placeholder="{ &quot;version&quot;: 2, ... }"></textarea>
+<button type="submit" class="btn-sec">Restore from JSON</button></div></form>
+
 <form method="post">
 <div class="card"><h2>Stremio account</h2>
 <label>Email</label><input name="stremio_email" type="email" autocomplete="username">
@@ -139,22 +179,18 @@ ${if (result != null) "<div class=\"ok\">${esc(result)}</div>" else ""}
 <div class="card"><h2>Emby / Jellyfin server</h2>
 <label>Emby Connect email, or server username</label><input name="emby_user" autocapitalize="off" autocorrect="off" spellcheck="false">
 <label>Password</label><input name="emby_password" type="password">
-<label>Server URL (leave empty with an Emby Connect email; e.g. https://emby.yourdomain.com or 192.168.1.20:8096)</label><input name="emby_server" type="url" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+<label>Server URL (optional with Emby Connect)</label><input name="emby_server" type="url" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
 <div class="card"><h2>Trakt</h2>
-<p>Create a free API app at <a href="https://trakt.tv/oauth/applications/new" target="_blank">trakt.tv/oauth/applications/new</a>:
-any name, Redirect URI <b>urn:ietf:wg:oauth:2.0:oob</b>. Paste its keys here; the TV will then show a code to approve.</p>
+<p>Create a free API app at <a href="https://trakt.tv/oauth/applications/new" target="_blank">trakt.tv/oauth/applications/new</a> (Redirect URI <b>urn:ietf:wg:oauth:2.0:oob</b>).</p>
 <label>Client ID</label><input name="trakt_id" autocapitalize="off">
 <label>Client Secret</label><input name="trakt_secret" autocapitalize="off"></div>
-<div class="card"><h2>TMDB (for collections)</h2>
-<p>Free key from <a href="https://www.themoviedb.org/settings/api" target="_blank">themoviedb.org/settings/api</a> (API Key or Read Access Token).</p>
+<div class="card"><h2>TMDB (collections &amp; cast filmographies)</h2>
+<p>Free key from <a href="https://www.themoviedb.org/settings/api" target="_blank">themoviedb.org/settings/api</a>.</p>
 <label>TMDB key</label><input name="tmdb_key" autocapitalize="off"></div>
-<button type="submit">Send to TV</button></form></body></html>"""
+<button type="submit">Send account settings to TV</button></form></body></html>"""
+    }
 
     companion object {
-        /**
-         * The TV's address on your home network. Asks Android's connectivity service first (works on
-         * every version); the interface scan is only a fallback (newer Android restricts it).
-         */
         fun localIp(ctx: android.content.Context): String? {
             runCatching {
                 val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

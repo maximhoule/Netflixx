@@ -733,6 +733,7 @@ object Emby {
     suspend fun streamsForTitle(type: String, videoId: String): List<StreamItem> {
         if (!connected) return emptyList()
         if (isEmby(videoId)) return streams(videoId)
+        if (type != "movie" && type != "series") return emptyList()
         val p = videoId.split(":")
         if (synchronized(imdbToEmby) { imdbToEmby.isEmpty() }) buildIndex()
         val embyTitle = synchronized(imdbToEmby) { imdbToEmby[p[0]] } ?: byName(type, p[0]) ?: searchServer(type, p[0]) ?: return emptyList()

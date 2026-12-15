@@ -59,6 +59,8 @@ fun CalendarScreen(model: AppModel) {
     LaunchedEffect(Unit) { model.loadCalendar() }
     val days = model.calendar
     val today = remember { model.calendarToday() }
+    @Suppress("UNUSED_VARIABLE") val sportsTick = model.sportsVersion
+    val liveSports = remember(sportsTick) { model.sportsGames().take(18) }
     val listState = remember { LazyListState() }
     // Every card's focus handle, "day#index", so a row can be entered at its first card.
     val requesters = remember { HashMap<String, FocusRequester>() }
@@ -90,17 +92,42 @@ fun CalendarScreen(model: AppModel) {
         )
         Spacer(Modifier.height(10.dp))
         when {
-            days == null -> Column { repeat(2) { SkeletonRow(CardShape.LANDSCAPE, withTitle = true) } }
-            days.isEmpty() -> Centered(
+            days == null && liveSports.isEmpty() -> Column { repeat(2) { SkeletonRow(CardShape.LANDSCAPE, withTitle = true) } }
+            days.isNullOrEmpty() && liveSports.isEmpty() -> Centered(
                 "Nothing coming up",
-                "When shows you watch or follow have new episodes in the next few weeks, they'll show up here.",
+                "When shows you watch or follow have new episodes (or live sports games are listed), they'll show up here.",
             )
             else -> LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().focusGroup(),
                 contentPadding = PaddingValues(bottom = 200.dp),
             ) {
-                items(days, key = { it.day }) { d ->
+                if (liveSports.isNotEmpty()) {
+                    item(key = "live-sports-today") {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                            Row(Modifier.padding(start = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Live & Today's Sports", color = C.Red, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(10.dp))
+                                Text("${liveSports.size} events", color = Color(0xFF7A7A7A), fontSize = 13.sp)
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                itemsIndexed(liveSports, key = { i, (_, _, c) -> "sp|$i|${c.meta.id}" }) { _, (_, _, card) ->
+                                    PosterCard(
+                                        item = card,
+                                        width = CARD_W,
+                                        shape = CardShape.LANDSCAPE,
+                                        expandable = false,
+                                        onClick = { model.openDetail(card.meta) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                items(days.orEmpty(), key = { it.day }) { d ->
                     val label = model.calendarLabel(d.day)
                     val upcoming = d.day > today
                     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {

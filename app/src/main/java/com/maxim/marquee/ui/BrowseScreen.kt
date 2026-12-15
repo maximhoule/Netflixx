@@ -270,11 +270,31 @@ fun BrowseScreen(model: AppModel, b: BrowseState, active: Boolean = true) {
                 if (err != null && !hasCatalogs) {
                     AddonErrorPanel(model, err)
                 } else if (b.rows.isNotEmpty() && b.rows.all { b.loaded[it.key] == true && b.rowItems[it.key].isNullOrEmpty() }) {
-                    // Everything answered, nothing to show (e.g. no games on right now).
-                    Centered(
-                        if (b.sportsOnly) "No games right now" else "Nothing to show yet",
-                        if (b.sportsOnly) "Your sports addons didn't list any events. Check back closer to game time." else null,
-                    )
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                if (b.sportsOnly) "No games right now" else "Nothing to show yet",
+                                color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                if (b.sportsOnly) "Your sports addons didn't list any events yet. Refresh closer to game time." else "Pull fresh catalogs from your addons.",
+                                color = C.Dim, fontSize = 15.sp,
+                            )
+                            if (b.sportsOnly) {
+                                Spacer(Modifier.height(18.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    PillButton(
+                                        if (model.sportsRefreshing) "Refreshing…" else "Refresh games",
+                                        primary = true,
+                                    ) { model.refreshSports(force = true) }
+                                    model.lastLiveGame()?.let { last ->
+                                        PillButton("Resume ${last.meta.name.take(24)}") { model.resumeLastLiveGame() }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else if (!hasCatalogs && b.rowItems["continue"].isNullOrEmpty()) {
                     if (model.syncing) {
                         Column { repeat(2) { SkeletonRow(withTitle = true) } }
@@ -302,7 +322,12 @@ fun BrowseScreen(model: AppModel, b: BrowseState, active: Boolean = true) {
                                 .focusGroup(),
                             contentPadding = PaddingValues(bottom = 300.dp),
                         ) {
-                            items(b.rows, key = { it.key }) { row ->
+                            if (b.sportsOnly) {
+                                item(key = "sports-toolbar", contentType = "sports-bar") {
+                                    SportsQuickBar(model)
+                                }
+                            }
+                            items(b.rows, key = { it.key }, contentType = { it.source::class.simpleName }) { row ->
                                 CatalogRow(model, b, row, rowSpec)
                             }
                         }
@@ -518,7 +543,7 @@ fun CatalogRow(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    itemsIndexed(shown, key = { i, it -> "$i|${it.meta.id}" }) { i, item ->
+                    itemsIndexed(shown, key = { i, it -> "$i|${it.meta.id}" }, contentType = { _, _ -> rowShape }) { i, item ->
                         val key = "${row.key}#$i"
                         val fr = remember { FocusRequester() }
                         DisposableEffect(key) {
@@ -624,56 +649,161 @@ private fun SeeAllTile(shape: CardShape, fr: FocusRequester, onFocus: () -> Unit
  * catalog has them.
  */
 @Composable
+private fun SportsQuickBar(model: AppModel) {
+    @Suppress("UNUSED_VARIABLE") val tick = model.sportsVersion
+    val last = model.lastLiveGame()
+    val updated = model.sportsUpdatedAt.takeIf { it > 0L }?.let { ts ->
+        val mins = ((System.currentTimeMillis() - ts) / 60_000L).coerceAtLeast(0L)
+        if (mins == 0L) "Updated just now" else "Updated ${mins}m ago"
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 14.dp, bottom = 14.dp, end = 34.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FilterChipPill(
+            label = if (model.sportsRefreshing) "Refreshing…" else "↻ Refresh games",
+            selected = false,
+            onClick = { model.refreshSports(force = true) },
+        )
+        if (last != null) {
+            FilterChipPill(
+                label = "▶ Last: ${last.meta.name.take(26)}",
+                selected = true,
+                onClick = { model.resumeLastLiveGame() },
+            )
+        }
+        val pins = Store.pinnedTeams
+        if (pins.isNotEmpty()) {
+            Text(
+                "★ Pinned: ${pins.take(4).joinToString(", ")}",
+                color = Color(0xFFFFD54F), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        if (updated != null) Text(updated, color = Color(0xFF8A8A8A), fontSize = 12.sp)
+    }
+}
+
+@Composable
+fun FilterChipPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Tile(shape = RoundedCornerShape(20.dp), focusedScale = 1.05f, border = false, onClick = onClick) { f ->
+        Text(
+            label,
+            color = if (f) Color.Black else Color.White,
+            fontSize = 13.sp,
+            fontWeight = if (selected || f) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier
+                .background(
+                    when {
+                        f -> Color.White
+                        selected -> C.Red
+                        else -> Color(0x2BFFFFFF)
+                    },
+                    RoundedCornerShape(20.dp),
+                )
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@Composable
 fun SeeAllScreen(model: AppModel, screen: com.maxim.marquee.Screen.SeeAll) {
     val b = screen.b
     val row = screen.row
-    val items = b.rowItems[row.key] ?: emptyList()
+    val raw = b.rowItems[row.key] ?: emptyList()
+    var sortMode by remember(row.key) { mutableStateOf(0) }
+    var minRating by remember(row.key) { mutableStateOf(false) }
+    var serverOnly by remember(row.key) { mutableStateOf(false) }
+    var selectedGenre by remember(row.key) { mutableStateOf<String?>(null) }
+
+    val topGenres = remember(raw) {
+        raw.flatMap { it.meta.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(5).map { it.key }
+    }
+    val items = remember(raw, sortMode, minRating, serverOnly, selectedGenre) {
+        var list = raw
+        if (minRating) list = list.filter { (it.meta.imdbRating?.toDoubleOrNull() ?: 0.0) >= 7.0 }
+        if (serverOnly) list = list.filter { com.maxim.marquee.data.Emby.isEmby(it.meta.id) || com.maxim.marquee.data.Emby.hasTitle(it.meta.id) }
+        selectedGenre?.let { g -> list = list.filter { g in it.meta.genres } }
+        when (sortMode) {
+            1 -> list.sortedByDescending { it.meta.imdbRating?.toDoubleOrNull() ?: -1.0 }
+            2 -> list.sortedByDescending { it.meta.releaseInfo?.take(4)?.toIntOrNull() ?: 0 }
+            3 -> list.sortedBy { it.meta.name.lowercase() }
+            else -> list
+        }
+    }
     val shape = remember(row.key) {
         if (row.source is RowSource.Continue || row.source is RowSource.NewEpisodes) CardShape.POSTER
-        else items.mapNotNull { CardShape.of(it.meta.posterShape) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: CardShape.POSTER
+        else raw.mapNotNull { CardShape.of(it.meta.posterShape) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: CardShape.POSTER
     }
     val cell = if (shape == CardShape.POSTER) CARD_W else shape.width
     val plain = row.source !is RowSource.Continue && row.source !is RowSource.NewEpisodes
-    Column(Modifier.fillMaxSize().background(C.Bg).padding(start = 44.dp, top = 30.dp, end = 36.dp)) {
+    val sortLabels = listOf("Default", "Top Rated", "Newest", "A–Z")
+
+    Column(Modifier.fillMaxSize().background(C.Bg).padding(start = 44.dp, top = 26.dp, end = 36.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(row.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(12.dp))
             Text("${items.size} titles", color = Color(0xFF8A8A8A), fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp))
         }
-        Spacer(Modifier.height(8.dp))
-        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-            state = screen.grid,
-            columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(cell),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            contentPadding = PaddingValues(start = 8.dp, top = 14.dp, end = 8.dp, bottom = 90.dp),
-            modifier = Modifier.fillMaxSize().focusGroup(),
+        Spacer(Modifier.height(10.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
         ) {
-            items(items.size, key = { i -> "$i|${items[i].meta.id}" }) { i ->
-                val item = items[i]
-                val fr = remember { FocusRequester() }
-                if (i == screen.focus) {
-                    LaunchedEffect(Unit) {
-                        repeat(3) {
-                            withFrameNanos { }
-                            if (runCatching { fr.requestFocus() }.isSuccess) return@LaunchedEffect
+            item {
+                FilterChipPill("Sort: ${sortLabels[sortMode]}", sortMode != 0) { sortMode = (sortMode + 1) % sortLabels.size }
+            }
+            item { FilterChipPill("IMDb 7.0+", minRating) { minRating = !minRating } }
+            if (com.maxim.marquee.data.Emby.connected) {
+                item { FilterChipPill("On Server", serverOnly) { serverOnly = !serverOnly } }
+            }
+            items(topGenres.size) { idx ->
+                val g = topGenres[idx]
+                FilterChipPill(g, selectedGenre == g) { selectedGenre = if (selectedGenre == g) null else g }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        if (items.isEmpty()) {
+            Centered("No matching titles", "Try clearing one of the filters above")
+        } else {
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                state = screen.grid,
+                columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(cell),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(start = 8.dp, top = 12.dp, end = 8.dp, bottom = 90.dp),
+                modifier = Modifier.fillMaxSize().focusGroup(),
+            ) {
+                items(items.size, key = { i -> "$i|${items[i].meta.id}" }) { i ->
+                    val item = items[i]
+                    val fr = remember { FocusRequester() }
+                    if (i == screen.focus) {
+                        LaunchedEffect(Unit) {
+                            repeat(3) {
+                                withFrameNanos { }
+                                if (runCatching { fr.requestFocus() }.isSuccess) return@LaunchedEffect
+                            }
                         }
                     }
+                    PosterCard(
+                        item = item,
+                        width = CARD_W,
+                        shape = shape,
+                        ribbon = if (plain) model.ribbonFor(item.meta) else null,
+                        showRating = sortMode == 1,
+                        focusRequester = fr,
+                        onFocus = {
+                            screen.focus = i
+                            if (sortMode == 0 && !minRating && !serverOnly && selectedGenre == null && i >= raw.size - 14) {
+                                model.loadMore(b, row)
+                            }
+                        },
+                        onLongClick = { model.openCardMenu(b, item, row.source is RowSource.Continue, row.title) },
+                        onClick = { if (item.videoId != null) model.resume(item) else model.openDetail(item.meta) },
+                    )
                 }
-                PosterCard(
-                    item = item,
-                    width = CARD_W,
-                    shape = shape,
-                    ribbon = if (plain) model.ribbonFor(item.meta) else null,
-                    showRating = false,
-                    focusRequester = fr,
-                    onFocus = {
-                        screen.focus = i
-                        if (i >= items.size - 14) model.loadMore(b, row)
-                    },
-                    onLongClick = { model.openCardMenu(b, item, row.source is RowSource.Continue, row.title) },
-                    onClick = { if (item.videoId != null) model.resume(item) else model.openDetail(item.meta) },
-                )
             }
         }
     }

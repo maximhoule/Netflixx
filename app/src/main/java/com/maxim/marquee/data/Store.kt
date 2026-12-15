@@ -261,6 +261,137 @@ object Store {
         get() = safe { org.json.JSONArray(string("hiddenRows") ?: "[]").strings().toSet() } ?: emptySet()
         set(v) = setString("hiddenRows", org.json.JSONArray(v.toList()).toString())
 
+    /** Subtitle colour for HDR comfort: 0 = white, 1 = dim white (70%), 2 = soft gray (55%), 3 = warm yellow. */
+    var subColor: Int
+        get() = prefs.getInt("subColor", 0)
+        set(v) = prefs.edit().putInt("subColor", v).apply()
+
+    /** Subtitle vertical offset: 0 = default, 1 = higher, 2 = highest, 3 = lower. */
+    var subOffset: Int
+        get() = prefs.getInt("subOffset", 0)
+        set(v) = prefs.edit().putInt("subOffset", v).apply()
+
+    /** Tunneled 4K/HDR playback (opt-in; bypasses software audio processors when active). */
+    var tunneledPlayback: Boolean
+        get() = bool("tunneledPlayback", false)
+        set(v) = setBool("tunneledPlayback", v)
+
+    /** Standalone dialogue boost: 0 = off, 1 = +3 dB, 2 = +6 dB. */
+    var dialogueBoost: Int
+        get() = prefs.getInt("dialogueBoost", 0)
+        set(v) = prefs.edit().putInt("dialogueBoost", v).apply()
+
+    /** Overall volume gain in dB: 0, 3, 6, 9. */
+    var volumeGainDb: Int
+        get() = prefs.getInt("volumeGainDb", 0)
+        set(v) = prefs.edit().putInt("volumeGainDb", v).apply()
+
+    /** Hide replay duration & end time on sports/live playback so overtime isn't spoiled. */
+    var spoilerFreeSports: Boolean
+        get() = bool("spoilerFreeSports", false)
+        set(v) = setBool("spoilerFreeSports", v)
+
+    /** Favourite teams or leagues whose games float to the front of sports rows. */
+    var pinnedTeams: List<String>
+        get() = safe { org.json.JSONArray(string("pinnedTeams") ?: "[]").strings().map { it.trim() }.filter { it.isNotEmpty() } } ?: emptyList()
+        set(v) = setString("pinnedTeams", org.json.JSONArray(v.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }).toString())
+
+    /** Row titles pinned to the top of browse tabs (lower case). */
+    var pinnedRows: List<String>
+        get() = safe { org.json.JSONArray(string("pinnedRows") ?: "[]").strings().map { it.lowercase() }.distinct() } ?: emptyList()
+        set(v) = setString("pinnedRows", org.json.JSONArray(v.map { it.lowercase() }.distinct()).toString())
+
+    /** Custom order of row titles (lower case). */
+    var rowOrder: List<String>
+        get() = safe { org.json.JSONArray(string("rowOrder") ?: "[]").strings().map { it.lowercase() }.distinct() } ?: emptyList()
+        set(v) = setString("rowOrder", org.json.JSONArray(v.map { it.lowercase() }.distinct()).toString())
+
+    /** Last watched live sports game (JSON) for quick one-click resume and "Last Game" bounce. */
+    var lastLiveGameJson: String?
+        get() = string("lastLiveGame")
+        set(v) = setString("lastLiveGame", v)
+
+    /** Export current profile settings, row layout, pinned teams and local progress as portable JSON (no passwords/tokens). */
+    fun exportBackupJson(): String {
+        val o = JSONObject()
+        o.put("version", 2)
+        o.put("exportedAt", System.currentTimeMillis())
+        o.put("autoplay", autoplay)
+        o.put("maxQuality", maxQuality)
+        o.put("autoNext", autoNext)
+        o.put("autoSkipIntro", autoSkipIntro)
+        o.put("matchFrameRate", matchFrameRate)
+        o.put("syncProgress", syncProgress)
+        o.put("externalPlayer", externalPlayer)
+        o.put("passthrough", passthrough)
+        o.put("convertDts", convertDts)
+        o.put("stereoDownmix", stereoDownmix)
+        o.put("nightMode", nightMode)
+        o.put("dialogueBoost", dialogueBoost)
+        o.put("volumeGainDb", volumeGainDb)
+        o.put("tunneledPlayback", tunneledPlayback)
+        o.put("subsOn", subsOn)
+        o.put("subLang", subLang)
+        o.put("subSize", subSize)
+        o.put("subStyle", subStyle)
+        o.put("subColor", subColor)
+        o.put("subOffset", subOffset)
+        o.put("trailerMode", trailerMode)
+        o.put("expandCards", expandCards)
+        o.put("showRecaps", showRecaps)
+        o.put("spoilerFreeSports", spoilerFreeSports)
+        o.put("embyRows", embyRows)
+        o.put("hiddenRows", org.json.JSONArray(hiddenRows.toList()))
+        o.put("pinnedRows", org.json.JSONArray(pinnedRows))
+        o.put("rowOrder", org.json.JSONArray(rowOrder))
+        o.put("pinnedTeams", org.json.JSONArray(pinnedTeams))
+        prefs.getString("showPrefs", null)?.let { safe { o.put("showPrefs", JSONObject(it)) } }
+        prefs.getString("progress", null)?.let { safe { o.put("progress", JSONObject(it)) } }
+        return o.toString(2)
+    }
+
+    /** Restore settings, row layout, pinned teams and progress from a backup JSON. Returns a short status. */
+    fun importBackupJson(raw: String): String {
+        val o = JSONObject(raw)
+        if (o.has("autoplay")) autoplay = o.optBoolean("autoplay", autoplay)
+        if (o.has("maxQuality")) maxQuality = o.optInt("maxQuality", maxQuality)
+        if (o.has("autoNext")) autoNext = o.optBoolean("autoNext", autoNext)
+        if (o.has("autoSkipIntro")) autoSkipIntro = o.optBoolean("autoSkipIntro", autoSkipIntro)
+        if (o.has("matchFrameRate")) matchFrameRate = o.optBoolean("matchFrameRate", matchFrameRate)
+        if (o.has("syncProgress")) syncProgress = o.optBoolean("syncProgress", syncProgress)
+        if (o.has("externalPlayer")) externalPlayer = o.optBoolean("externalPlayer", externalPlayer)
+        if (o.has("passthrough")) passthrough = o.optBoolean("passthrough", passthrough)
+        if (o.has("convertDts")) convertDts = o.optBoolean("convertDts", convertDts)
+        if (o.has("stereoDownmix")) stereoDownmix = o.optBoolean("stereoDownmix", stereoDownmix)
+        if (o.has("nightMode")) nightMode = o.optBoolean("nightMode", nightMode)
+        if (o.has("dialogueBoost")) dialogueBoost = o.optInt("dialogueBoost", dialogueBoost)
+        if (o.has("volumeGainDb")) volumeGainDb = o.optInt("volumeGainDb", volumeGainDb)
+        if (o.has("tunneledPlayback")) tunneledPlayback = o.optBoolean("tunneledPlayback", tunneledPlayback)
+        if (o.has("subsOn")) subsOn = o.optBoolean("subsOn", subsOn)
+        if (o.has("subLang")) subLang = o.optString("subLang", subLang)
+        if (o.has("subSize")) subSize = o.optInt("subSize", subSize)
+        if (o.has("subStyle")) subStyle = o.optInt("subStyle", subStyle)
+        if (o.has("subColor")) subColor = o.optInt("subColor", subColor)
+        if (o.has("subOffset")) subOffset = o.optInt("subOffset", subOffset)
+        if (o.has("trailerMode")) trailerMode = o.optInt("trailerMode", trailerMode)
+        if (o.has("expandCards")) expandCards = o.optBoolean("expandCards", expandCards)
+        if (o.has("showRecaps")) showRecaps = o.optBoolean("showRecaps", showRecaps)
+        if (o.has("spoilerFreeSports")) spoilerFreeSports = o.optBoolean("spoilerFreeSports", spoilerFreeSports)
+        if (o.has("embyRows")) embyRows = o.optInt("embyRows", embyRows)
+        o.optJSONArray("hiddenRows")?.let { hiddenRows = it.strings().toSet() }
+        o.optJSONArray("pinnedRows")?.let { pinnedRows = it.strings() }
+        o.optJSONArray("rowOrder")?.let { rowOrder = it.strings() }
+        o.optJSONArray("pinnedTeams")?.let { pinnedTeams = it.strings() }
+        o.optJSONObject("showPrefs")?.let { prefs.edit().putString("showPrefs", it.toString()).apply() }
+        o.optJSONObject("progress")?.let {
+            synchronized(lock) {
+                prefs.edit().putString("progress", it.toString()).apply()
+                cache = null
+            }
+        }
+        return "✓ Backup restored"
+    }
+
     // Read often (every episode tile asks), so kept in memory per profile.
     private val timeMaps = HashMap<String, Map<String, Long>>()
 

@@ -43,8 +43,11 @@ import com.maxim.marquee.data.StreamItem
 import com.maxim.marquee.data.SubTrack
 import com.maxim.marquee.data.USER_AGENT
 import com.maxim.marquee.data.Video
+import com.maxim.marquee.data.looksLikeError
+import com.maxim.marquee.ui.ChannelRef
 import com.maxim.marquee.ui.EpisodeRef
 import com.maxim.marquee.ui.Panel
+import com.maxim.marquee.ui.SourceRef
 import com.maxim.marquee.ui.PlayerHost
 import com.maxim.marquee.ui.PlayerScreen
 import com.maxim.marquee.ui.PlayerUiState
@@ -103,7 +106,16 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
 
     private lateinit var player: ExoPlayer
     private lateinit var playerView: PlayerView
+    private var secondPlayer: ExoPlayer? = null
+    private var secondPlayerView: PlayerView? = null
+    private var secondChannel: ChannelRef? = null
+    private var multiviewJob: Job? = null
+    private var channelJob: Job? = null
     private val ui = PlayerUiState()
+    private var altStreams: List<StreamItem> = emptyList()
+    private var altStreamIndex = 0
+    private var currentChannel: ChannelRef? = null
+    private var sleepDeadlineMs = 0L
 
     private lateinit var url: String
     private var streamName = ""
@@ -225,8 +237,66 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
         prefSubsOn = sp?.subsOn ?: Store.subsOn
         nightMode.enabled = Store.nightMode
         ui.nightMode = Store.nightMode
+        dialogueGain.dialogueBoost = Store.dialogueBoost
+        dialogueGain.gainDb = Store.volumeGainDb
+        ui.dialogueBoost = Store.dialogueBoost
+        ui.volumeGainDb = Store.volumeGainDb
+        ui.spoilerFree = Store.spoilerFreeSports
+
+        altStreamIndex = intent.getIntExtra("sourceIndex", 0)
+        altStreams = runCatching {
+            val a = JSONArray(intent.getStringExtra("sources") ?: "[]")
+            (0 until a.length()).mapNotNull { i ->
+                val o = a.getJSONObject(i)
+                val u = o.optString("url", "")
+                if (u.isBlank()) return@mapNotNull null
+                val hdrs = mutableMapOf<String, String>()
+                o.optJSONObject("headers")?.let { ho -> ho.keys().forEach { k -> hdrs[k] = ho.optString(k, "") } }
+                StreamItem(
+                    name = o.optString("name", "Source ${i + 1}"),
+                    title = o.optString("title", ""),
+                    url = u,
+                    headers = hdrs,
+                    subtitles = emptyList(),
+                    embyId = o.optString("embyId").takeIf { it.isNotBlank() },
+                    fileName = o.optString("fileName").takeIf { it.isNotBlank() },
+                )
+            }
+        }.getOrDefault(emptyList())
+        ui.sourceIndex = altStreamIndex
+        ui.sources = altStreams.mapIndexed { idx, st ->
+            val badges = st.quality.badges.take(4).joinToString(" · ")
+            val top = st.name.replace('\n', ' ').trim().ifBlank { "Source ${idx + 1}" }
+            val sub = listOf(badges, st.title.lineSequence().firstOrNull()?.trim().orEmpty()).filter { it.isNotBlank() }.joinToString(" — ")
+            SourceRef(idx, top, sub)
+        }
+
+        ui.channels = runCatching {
+            val a = JSONArray(intent.getStringExtra("channels") ?: "[]")
+            (0 until a.length()).map { i ->
+                val o = a.getJSONObject(i)
+                ChannelRef(o.optString("type", "tv"), o.getString("id"), o.optString("name", ""), o.optString("row", ""))
+            }
+        }.getOrDefault(emptyList())
+        if (Repo.isLiveType(type)) {
+            currentChannel = ChannelRef(type, metaId, name)
+            runCatching {
+                val prev = Store.lastLiveGameJson?.let { JSONObject(it) }
+                val prevId = prev?.optString("metaId", "") ?: ""
+                if (prevId.isNotBlank() && prevId != metaId) {
+                    ui.lastChannel = ChannelRef(prev!!.optString("type", "tv"), prevId, prev.optString("name", "Last game"))
+                }
+            }
+            saveLastLiveGame(type, metaId, videoId, name, poster)
+        }
 
         playerView = PlayerView(this).apply {
+            useController = false
+            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+            setBackgroundColor(Color.BLACK)
+            keepScreenOn = true
+        }
+        secondPlayerView = PlayerView(this).apply {
             useController = false
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             setBackgroundColor(Color.BLACK)
@@ -236,7 +306,6 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
 
         player = buildPlayer()
         playerView.player = player
-        // No start position = default position, which is the live edge for live streams.
         if (start > 0) player.setMediaItem(mediaItem(), start) else player.setMediaItem(mediaItem())
         player.prepare()
         player.playWhenReady = true
@@ -244,7 +313,7 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(), typography = com.maxim.marquee.ui.AppTypography) {
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
-                    PlayerScreen(this@PlayerActivity, ui, playerView)
+                    PlayerScreen(this@PlayerActivity, ui, playerView, secondPlayerView)
                     PerfOverlay(androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopEnd))
                 }
             }
@@ -294,9 +363,12 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
     private var prefSubLang = ""
     private var prefSubsOn = false
     private val nightMode = NightModeProcessor()
+    private val dialogueGain = DialogueGainProcessor()
+    private val audioDelay = AudioDelayProcessor()
     private val downmix = StereoDownmixProcessor().apply { enabled = Store.stereoDownmix }
     /** Set after the TV/soundbar refused Dolby/DTS passthrough: decode audio in the app instead. */
     private var forcePcm = false
+    private var forceSoftwareVideo = false
     private var passthroughActive = false
     private var audioOutEncoding = C.ENCODING_INVALID
     private var audioOutChannels = 0
@@ -317,8 +389,9 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
             .setUserAgent(userAgent)
             .setDefaultRequestProperties(httpHeaders)
 
-        // Night mode needs decoded sound, so it turns passthrough off while it's on.
-        val passthrough = Store.passthrough && !forcePcm && !Store.nightMode
+        // Night mode, dialogue boost, volume gain and audio lip-sync need decoded PCM sound.
+        val needsAudioDsp = Store.nightMode || Store.dialogueBoost > 0 || Store.volumeGainDb > 0 || ui.audioDelayMs > 0
+        val passthrough = Store.passthrough && !forcePcm && !needsAudioDsp
         val renderers = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -346,7 +419,7 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
                 }
                 return b.setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(downmix, nightMode))
+                    .setAudioProcessors(arrayOf(downmix, dialogueGain, nightMode, audioDelay))
                     .build()
             }
         }
@@ -359,7 +432,11 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
                 if (m.startsWith("audio/vnd.dts") || m == "audio/true-hd" || m == "audio/mlp") {
                     emptyList()
                 } else {
-                    androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                    val infos = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                    if (forceSoftwareVideo && m.startsWith("video/")) {
+                        val sw = infos.filter { it.softwareOnly }
+                        if (sw.isNotEmpty()) sw else infos
+                    } else infos
                 }
             }
             .setEnableDecoderFallback(true)
@@ -369,6 +446,7 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
             val b = trackSelector.buildUponParameters()
                 .setPreferredAudioLanguage(prefAudio)
                 .setExceedRendererCapabilitiesIfNecessary(true)
+                .setTunnelingEnabled(Store.tunneledPlayback && !needsAudioDsp && !forceSoftwareVideo)
             if (prefSubsOn) {
                 b.setPreferredTextLanguage(prefSubLang.ifBlank { null })
             } else {
@@ -380,14 +458,25 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
         // Buffer by memory, not just time: a 4K remux at 80 Mbps fills 100 MB in 10 s.
         val heap = Runtime.getRuntime().maxMemory()
         val bytes = (heap * 0.35).toLong().coerceIn(32L shl 20, 300L shl 20).toInt()
-        val loadControl = DefaultLoadControl.Builder()
-            // After a stall, wait for 8 s of video (not 4): fewer stop-starts on a slow patch.
-            .setBufferDurationsMs(50_000, 180_000, 1_500, 8_000)
-            .setTargetBufferBytes(bytes)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            // Keep the last 30 s so "back 10 s" is instant instead of re-downloading.
-            .setBackBuffer(30_000, true)
-            .build()
+        val isLiveType = Repo.isLiveType(type)
+        val loadControl = if (isLiveType) {
+            // Live TV / sports: tighter buffer so channels start fast and stay close to the live edge.
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(12_000, 30_000, 1_000, 2_500)
+                .setTargetBufferBytes(bytes.coerceAtMost(64 shl 20))
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(15_000, true)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                // After a stall, wait for 8 s of video (not 4): fewer stop-starts on a slow patch.
+                .setBufferDurationsMs(50_000, 180_000, 1_500, 8_000)
+                .setTargetBufferBytes(bytes)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                // Keep the last 30 s so "back 10 s" is instant instead of re-downloading.
+                .setBackBuffer(30_000, true)
+                .build()
+        }
 
         val extractors = androidx.media3.extractor.DefaultExtractorsFactory()
             // Seeking in MP3 / AAC / AMR files that have no index.
@@ -431,13 +520,14 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
     private fun rebuildPlayer() {
         if (!::player.isInitialized || finishing) return
         val pos = player.currentPosition
+        val wasLive = player.isCurrentMediaItemLive || Repo.isLiveType(type)
         val play = player.playWhenReady
         val params = player.trackSelectionParameters
         player.removeListener(listener)
         player.release()
         player = buildPlayer(params)
         playerView.player = player
-        if (player.isCurrentMediaItemLive || pos <= 0) player.setMediaItem(mediaItem()) else player.setMediaItem(mediaItem(), pos)
+        if (wasLive || pos <= 0) player.setMediaItem(mediaItem()) else player.setMediaItem(mediaItem(), pos)
         player.prepare()
         player.playWhenReady = play
     }
@@ -513,8 +603,12 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
 
         override fun onPlayerError(error: PlaybackException) {
             val pos = player.currentPosition
-            val live = player.isCurrentMediaItemLive
+            val live = player.isCurrentMediaItemLive || Repo.isLiveType(type)
             val code = error.errorCode
+            var cause: Throwable? = error
+            while (cause != null && cause !is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) cause = cause.cause
+            val status = (cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode ?: 0
+            val permanentHttp = status == 401 || status == 402 || status == 403 || status == 404 || status == 410
             when {
                 // Live stream fell behind the window: jump back to the live edge.
                 code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> {
@@ -535,9 +629,9 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
                     player.prepare(); player.play()
                     return
                 }
-                // Network hiccup mid-show: reconnect from the same spot. If the TV is offline, wait
-                // (up to 2 minutes) for the connection to come back, then carry on by itself.
-                started && code in 2000..2999 && netRetries < 6 -> {
+                // Network hiccup mid-show: reconnect from the same spot (or live edge for live channels).
+                // Skip retries on permanent HTTP errors (expired link / access denied) so failover is instant.
+                started && code in 2000..2999 && !permanentHttp && netRetries < 6 -> {
                     netRetries++
                     flash("Reconnecting…")
                     lifecycleScope.launch {
@@ -548,17 +642,15 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
                             delay(700L * netRetries)
                         }
                         if (finishing) return@launch
+                        if (live) player.seekToDefaultPosition() else player.seekTo(pos)
                         player.prepare()
-                        if (!live) player.seekTo(pos)
                         player.play()
                     }
                     return
                 }
             }
             // Unrecoverable: let the app switch to the next source (it resumes at the same spot).
-            var cause: Throwable? = error
-            while (cause != null && cause !is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) cause = cause.cause
-            httpCode = (cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode ?: 0
+            httpCode = status
             if (code in 4000..4999) failReason = "decoder"
             outcome = "error"
             finish()
@@ -679,9 +771,21 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
             val dur = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             ui.position = seekTarget ?: pos
             ui.duration = dur
-            ui.live = player.isCurrentMediaItemLive
+            ui.live = player.isCurrentMediaItemLive || Repo.isLiveType(type)
+            ui.behindLive = player.isCurrentMediaItemLive && player.currentLiveOffset.let { it != C.TIME_UNSET && it > 15_000L }
             ui.buffered = player.bufferedPosition
             val now = System.currentTimeMillis()
+            if (sleepDeadlineMs > 0L) {
+                val rem = ((sleepDeadlineMs - now) / 1000L).toInt().coerceAtLeast(0)
+                ui.sleepTimerSec = rem
+                if (rem == 0) {
+                    sleepDeadlineMs = 0L
+                    player.pause()
+                    outcome = "exit"
+                    finish()
+                    return
+                }
+            }
 
             deepBufferTick()
 
@@ -788,6 +892,12 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
     }
 
     private fun onEnded() {
+        if (ui.sleepEndOfEp) {
+            ui.sleepEndOfEp = false
+            outcome = "ended"
+            finish()
+            return
+        }
         if (next != null && Store.autoNext && !(autoChain >= 3 && !userInteracted)) {
             playNext(auto = true)
         } else {
@@ -828,6 +938,8 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(30_000); return consume() }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-30_000); return consume() }
                 KeyEvent.KEYCODE_MEDIA_NEXT -> { if (next != null) playNext(false); return consume() }
+                KeyEvent.KEYCODE_CHANNEL_UP -> { if (ui.channels.size > 1) { zapChannel(1); return consume() } }
+                KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (ui.channels.size > 1) { zapChannel(-1); return consume() } }
             }
         }
 
@@ -880,6 +992,10 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
                     return consume()
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (ui.multiviewTitle != null) {
+                        setMultiviewFocus(if (code == KeyEvent.KEYCODE_DPAD_LEFT) 0 else 1)
+                        return consume()
+                    }
                     val r = event.repeatCount
                     val step = if (r < 3) 10_000L else if (r < 15) 30_000L else 60_000L
                     seekBy(if (code == KeyEvent.KEYCODE_DPAD_LEFT) -step else step)
@@ -915,6 +1031,7 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
     private var seekJob: kotlinx.coroutines.Job? = null
 
     override fun seekBy(ms: Long) {
+        if (player.isCurrentMediaItemLive && !player.isCurrentMediaItemSeekable) return
         val dur = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: Long.MAX_VALUE
         val from = seekTarget ?: player.currentPosition
         val target = (from + ms).coerceIn(0, dur)
@@ -932,15 +1049,18 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
         ui.position = target
         if (!ui.controls) flash((if (ms < 0) "◀◀  " else "▶▶  ") + formatTime(target))
         showThumb(target)
+        runCatching { player.setScrubbingModeEnabled(true) }
         seekJob?.cancel()
         seekJob = lifecycleScope.launch {
-            delay(350)
+            delay(320)
             val t = seekTarget ?: return@launch
             seekTarget = null
             lastSeekAt = System.currentTimeMillis()
             player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             player.seekTo(t)
             player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT)
+            delay(180)
+            runCatching { player.setScrubbingModeEnabled(false) }
         }
     }
 
@@ -1046,14 +1166,26 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
             3 -> 1.6f
             else -> 1.05f
         }
+        val fg = when (Store.subColor) {
+            1 -> Color.argb(184, 255, 255, 255)
+            2 -> Color.argb(143, 255, 255, 255)
+            3 -> Color.rgb(232, 197, 71)
+            else -> Color.WHITE
+        }
+        val bottomPad = when (Store.subOffset) {
+            1 -> 0.13f
+            2 -> 0.19f
+            3 -> 0.03f
+            else -> 0.07f
+        }
         sv.setApplyEmbeddedFontSizes(false)
         sv.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * scale)
-        sv.setBottomPaddingFraction(0.07f)
+        sv.setBottomPaddingFraction(bottomPad)
         sv.setStyle(
             if (Store.subStyle == 1) {
-                CaptionStyleCompat(Color.WHITE, Color.argb(190, 0, 0, 0), Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_NONE, Color.BLACK, Typeface.DEFAULT_BOLD)
+                CaptionStyleCompat(fg, Color.argb(190, 0, 0, 0), Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_NONE, Color.BLACK, Typeface.DEFAULT_BOLD)
             } else {
-                CaptionStyleCompat(Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, Color.BLACK, Typeface.DEFAULT_BOLD)
+                CaptionStyleCompat(fg, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, Color.BLACK, Typeface.DEFAULT_BOLD)
             },
         )
     }
@@ -1105,6 +1237,19 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
         }
         frameRateApplied = true
         contentFps = fps
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                val sv = playerView.videoSurfaceView as? android.view.SurfaceView
+                val surface = sv?.holder?.surface
+                if (surface != null && surface.isValid) {
+                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                        surface.setFrameRate(fps, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, android.view.Surface.CHANGE_FRAME_RATE_ALWAYS)
+                    } else {
+                        surface.setFrameRate(fps, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                    }
+                }
+            }
+        }
         try {
             @Suppress("DEPRECATION")
             val display = windowManager.defaultDisplay
@@ -1263,6 +1408,7 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
 
     private fun saveProgress(sync: Boolean, stopped: Boolean = false) {
         if (!::player.isInitialized) return
+        if (Repo.isLiveType(type) || player.isCurrentMediaItemLive) return
         val dur = player.duration
         val pos = player.currentPosition
         if (dur <= 0 || dur == C.TIME_UNSET) return
@@ -1281,6 +1427,7 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
     /** Tells Trakt what's playing (start / pause / stop with % watched). */
     private fun scrobble(action: String) {
         if (!started || !com.maxim.marquee.data.Trakt.connected) return
+        if (Repo.isLiveType(type) || player.isCurrentMediaItemLive) return
         val dur = player.duration
         if (dur <= 0 || dur == C.TIME_UNSET) return
         val pct = if (outcome == "ended" || outcome == "next") 100f else player.currentPosition * 100f / dur
@@ -1315,7 +1462,7 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
         while (stallTimes.isNotEmpty() && now - stallTimes.first() > 4 * 60_000) stallTimes.removeFirst()
         // Live: there's nothing ahead to load, so waiting for a long buffer only makes it worse,
         // and it can't be swapped for a "lighter copy". It just carries on.
-        if (player.isCurrentMediaItemLive || player.duration == C.TIME_UNSET) return
+        if (Repo.isLiveType(type) || player.isCurrentMediaItemLive || player.duration == C.TIME_UNSET) return
         if (stallTimes.size >= 2 && deepBufferMs == 0L) deepBufferMs = 25_000
         // From your own Emby server there's nothing lighter to switch to: it just buffers deeper.
         if (stallTimes.size >= 3 && !heavyAsked && embyId == null) {
@@ -1414,10 +1561,305 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
         if (::player.isInitialized && !finishing) {
             saveProgress(sync = true)
             player.pause()
+            secondPlayer?.pause()
         }
     }
 
+    // ---------------------------------------------------------------- v2 PlayerHost upgrades
+
+    private fun saveLastLiveGame(t: String, mId: String, vId: String, title: String, art: String?) {
+        Store.lastLiveGameJson = JSONObject()
+            .put("type", t)
+            .put("metaId", mId)
+            .put("videoId", vId)
+            .put("name", title)
+            .put("poster", art ?: "")
+            .toString()
+    }
+
+    override fun switchSource(index: Int) {
+        val st = altStreams.getOrNull(index) ?: return
+        altStreamIndex = index
+        ui.sourceIndex = index
+        ui.panel = Panel.NONE
+        val pos = if (ui.live) 0L else player.currentPosition.coerceAtLeast(0L)
+        url = st.url
+        streamName = st.name.replace('\n', ' ')
+        embyId = st.embyId
+        val hdrs = st.headers.toMutableMap()
+        userAgent = hdrs.remove("User-Agent") ?: USER_AGENT
+        httpHeaders = hdrs
+        forceHls = false
+        netRetries = 0
+        frameRateApplied = false
+        flash("Switching source…")
+        val play = player.playWhenReady
+        val params = player.trackSelectionParameters
+        player.removeListener(listener)
+        player.release()
+        player = buildPlayer(params)
+        playerView.player = player
+        if (ui.live || pos <= 0L) player.setMediaItem(mediaItem()) else player.setMediaItem(mediaItem(), pos)
+        player.prepare()
+        player.playWhenReady = play
+    }
+
+    private fun zapChannel(dir: Int) {
+        val list = ui.channels
+        if (list.size < 2) return
+        val cur = list.indexOfFirst { it.id == metaId || it.name.equals(name, ignoreCase = true) }
+        val nextIdx = if (cur < 0) 0 else (cur + dir + list.size) % list.size
+        switchChannel(list[nextIdx])
+    }
+
+    override fun switchLastChannel() {
+        val prev = ui.lastChannel ?: return
+        switchChannel(prev)
+    }
+
+    override fun switchChannel(ch: ChannelRef) {
+        channelJob?.cancel()
+        ui.panel = Panel.NONE
+        flash("Tuning to ${ch.name}…")
+        channelJob = lifecycleScope.launch {
+            val list = runCatching { Repo.bestStreams(ch.type, ch.id) }.getOrDefault(emptyList())
+                .filterNot { it.looksLikeError() }
+            val pick = list.firstOrNull()
+            if (pick == null) {
+                flash("No live streams found for ${ch.name}")
+                return@launch
+            }
+            val old = currentChannel
+            if (old != null && old.id != ch.id) ui.lastChannel = old
+            currentChannel = ch
+            type = ch.type
+            metaId = ch.id
+            videoId = ch.id
+            name = ch.name
+            episode = null
+            altStreams = list
+            altStreamIndex = 0
+            ui.sourceIndex = 0
+            ui.sources = list.mapIndexed { idx, st ->
+                val badges = st.quality.badges.take(4).joinToString(" · ")
+                val top = st.name.replace('\n', ' ').trim().ifBlank { "Source ${idx + 1}" }
+                SourceRef(idx, top, badges)
+            }
+            saveLastLiveGame(ch.type, ch.id, ch.id, ch.name, poster)
+            switchSource(0)
+        }
+    }
+
+    private fun buildSecondaryPlayer(stream: StreamItem): ExoPlayer {
+        val hdrs = stream.headers.toMutableMap()
+        val ua = hdrs.remove("User-Agent") ?: USER_AGENT
+        val client = com.maxim.marquee.data.Http.client.newBuilder()
+            .cache(null)
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+        val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client)
+            .setUserAgent(ua)
+            .setDefaultRequestProperties(hdrs)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(10_000, 25_000, 1_000, 2_500)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val renderers = DefaultRenderersFactory(this)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http))
+        val p = ExoPlayer.Builder(this, renderers)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(sources)
+            .build()
+        val lowerUrl = stream.url.lowercase()
+        val mime = when {
+            lowerUrl.contains(".m3u8") || lowerUrl.contains("m3u8") -> MimeTypes.APPLICATION_M3U8
+            lowerUrl.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+            else -> null
+        }
+        p.setMediaItem(MediaItem.Builder().setUri(stream.url).apply { if (mime != null) setMimeType(mime) }.build())
+        p.volume = 0f
+        p.prepare()
+        p.playWhenReady = true
+        return p
+    }
+
+    override fun startMultiview(ch: ChannelRef) {
+        multiviewJob?.cancel()
+        ui.panel = Panel.NONE
+        flash("Opening ${ch.name} in 2-Up…")
+        multiviewJob = lifecycleScope.launch {
+            val list = runCatching { Repo.bestStreams(ch.type, ch.id) }.getOrDefault(emptyList())
+                .filterNot { it.looksLikeError() }
+            val pick = list.firstOrNull()
+            if (pick == null) {
+                flash("No live streams found for ${ch.name}")
+                return@launch
+            }
+            secondPlayer?.release()
+            val sp = buildSecondaryPlayer(pick)
+            secondPlayer = sp
+            secondPlayerView?.player = sp
+            secondChannel = ch
+            ui.multiviewTitle = ch.name
+            setMultiviewFocus(0)
+            flash("2-Up active · Left/Right switches audio")
+        }
+    }
+
+    private fun setMultiviewFocus(idx: Int) {
+        ui.multiviewFocus = idx
+        if (::player.isInitialized) player.volume = if (idx == 0) 1f else 0f
+        secondPlayer?.volume = if (idx == 1) 1f else 0f
+        flash(if (idx == 0) "Audio: $name" else "Audio: ${ui.multiviewTitle ?: "Game 2"}")
+    }
+
+    override fun swapMultiviewAudio() {
+        if (ui.multiviewTitle == null) return
+        setMultiviewFocus(if (ui.multiviewFocus == 0) 1 else 0)
+    }
+
+    override fun expandMultiview() {
+        val ch = secondChannel
+        val focusSecond = ui.multiviewFocus == 1
+        stopMultiview()
+        if (focusSecond && ch != null) switchChannel(ch)
+    }
+
+    override fun stopMultiview() {
+        multiviewJob?.cancel()
+        secondPlayerView?.player = null
+        secondPlayer?.release()
+        secondPlayer = null
+        secondChannel = null
+        ui.multiviewTitle = null
+        ui.multiviewFocus = 0
+        if (::player.isInitialized) player.volume = 1f
+        ui.panel = Panel.NONE
+    }
+
+    override fun jumpToLive() {
+        if (!::player.isInitialized) return
+        player.seekToDefaultPosition()
+        player.play()
+        ui.behindLive = false
+        flash("Live")
+    }
+
+    override fun seekToChapter(ms: Long) {
+        if (!::player.isInitialized) return
+        lastSeekAt = System.currentTimeMillis()
+        player.seekTo(ms)
+        ui.panel = Panel.NONE
+        val label = ui.chapters.lastOrNull { it.first <= ms }?.second?.takeIf { it.isNotBlank() } ?: formatTime(ms)
+        flash(label)
+    }
+
+    override fun stepChapter(dir: Int) {
+        if (ui.chapters.isEmpty() || !::player.isInitialized) return
+        val pos = player.currentPosition
+        val target = if (dir > 0) {
+            ui.chapters.firstOrNull { it.first > pos + 2_000 }
+        } else {
+            ui.chapters.lastOrNull { it.first < pos - 4_000 } ?: ui.chapters.firstOrNull()
+        } ?: return
+        seekToChapter(target.first)
+    }
+
+    override fun setSubColor(v: Int) {
+        Store.subColor = v
+        applySubtitleStyle()
+        ui.settingsTick++
+    }
+
+    override fun subColor(): Int = Store.subColor
+
+    override fun setSubOffset(v: Int) {
+        Store.subOffset = v
+        applySubtitleStyle()
+        ui.settingsTick++
+    }
+
+    override fun subOffset(): Int = Store.subOffset
+
+    override fun setDialogueBoost(v: Int) {
+        Store.dialogueBoost = v
+        dialogueGain.dialogueBoost = v
+        ui.dialogueBoost = v
+        flash(when (v) { 1 -> "Dialogue boost +3 dB"; 2 -> "Dialogue boost +6 dB"; else -> "Dialogue boost off" })
+        if (v > 0 && passthroughActive) rebuildPlayer()
+    }
+
+    override fun setVolumeGain(db: Int) {
+        Store.volumeGainDb = db
+        dialogueGain.gainDb = db
+        ui.volumeGainDb = db
+        flash(if (db > 0) "Volume boost +$db dB" else "Volume boost off")
+        if (db > 0 && passthroughActive) rebuildPlayer()
+    }
+
+    override fun shiftAudioDelay(deltaMs: Int) {
+        val next = (ui.audioDelayMs + deltaMs).coerceIn(0, 600)
+        ui.audioDelayMs = next
+        audioDelay.delayMs = next
+        flash(if (next == 0) "Audio delay reset" else "Audio delay +$next ms")
+        if (next > 0 && passthroughActive) rebuildPlayer()
+    }
+
+    override fun setSleepTimer(minutes: Int, endOfEpisode: Boolean) {
+        ui.sleepEndOfEp = endOfEpisode
+        if (endOfEpisode) {
+            sleepDeadlineMs = 0L
+            ui.sleepTimerSec = 0
+            flash("Sleep timer: end of current video")
+        } else if (minutes <= 0) {
+            sleepDeadlineMs = 0L
+            ui.sleepTimerSec = 0
+            flash("Sleep timer off")
+        } else {
+            sleepDeadlineMs = System.currentTimeMillis() + minutes * 60_000L
+            ui.sleepTimerSec = minutes * 60
+            flash("Sleep timer: $minutes min")
+        }
+        ui.panel = Panel.NONE
+    }
+
+    override fun searchMoreSubtitles() {
+        if (ui.searchingSubs) return
+        ui.searchingSubs = true
+        lifecycleScope.launch {
+            val found = runCatching { Repo.subtitles(type, videoId, fresh = true) }.getOrDefault(emptyList())
+            val mergedSubs = (subs + found).distinctBy { it.url }
+            val added = mergedSubs.size - subs.size
+            subs = mergedSubs
+            ui.searchingSubs = false
+            ui.settingsTick++
+            flash(if (added > 0) "Found $added more subtitle tracks" else "No additional subtitles found")
+        }
+    }
+
+    override fun setSpoilerFree(on: Boolean) {
+        Store.spoilerFreeSports = on
+        ui.spoilerFree = on
+        flash(if (on) "Spoiler-free mode on" else "Spoiler-free mode off")
+    }
+
+    override fun toggleSoftwareVideo() {
+        forceSoftwareVideo = !forceSoftwareVideo
+        ui.forceSwVideo = forceSoftwareVideo
+        ui.panel = Panel.NONE
+        flash(if (forceSoftwareVideo) "Switched to software video decoder" else "Switched to hardware video decoder")
+        rebuildPlayer()
+    }
+
     override fun onDestroy() {
+        multiviewJob?.cancel()
+        channelJob?.cancel()
+        secondPlayer?.release()
+        secondPlayer = null
         thumbs?.release()
         if (::player.isInitialized) player.release()
         super.onDestroy()

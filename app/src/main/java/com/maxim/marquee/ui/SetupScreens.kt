@@ -83,16 +83,16 @@ fun PhoneSetupScreen(model: AppModel) {
     val url = rememberPhoneSetup(model)
     Row(Modifier.fillMaxSize().background(C.Bg).padding(64.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 48.dp)) {
-            Text("Set up from your phone", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Text("Phone Companion", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             Text(
-                "Scan the code with your phone's camera. A page opens where you can type your Stremio sign-in, " +
-                    "your Emby server, Trakt keys and a TMDB key: much easier than the remote.",
+                "Scan the code with your phone's camera to type searches directly onto your TV, pin favorite sports teams, " +
+                    "download or restore a JSON backup, or sign in to Stremio, Emby, Trakt and TMDB.",
                 color = C.Dim, fontSize = 16.sp, lineHeight = 23.sp,
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Fill in only what you need. Results appear on your phone. Press Back when you're done.",
+                "Everything stays on your local home Wi-Fi. Press Back when you're done.",
                 color = C.Dim, fontSize = 16.sp, lineHeight = 23.sp,
             )
         }

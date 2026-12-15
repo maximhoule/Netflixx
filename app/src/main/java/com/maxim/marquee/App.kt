@@ -40,7 +40,7 @@ class App : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .crossfade(120)
+        .crossfade(false)
         // Decode at most two pictures at once: on a 4-core TV box this leaves the other cores to
         // the screen (scrolling stays smooth while a new row's posters come in).
         .bitmapFactoryMaxParallelism(2)

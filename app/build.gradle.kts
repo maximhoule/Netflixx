@@ -22,17 +22,18 @@ android {
     // Fixed key so every new build installs over the previous one.
     signingConfigs {
         create("marquee") {
-            storeFile = file("marquee.jks")
-            storePassword = "marquee"
-            keyAlias = "marquee"
-            keyPassword = "marquee"
+            storeFile = file(System.getenv("MARQUEE_KEYSTORE_PATH") ?: "marquee.jks")
+            storePassword = System.getenv("MARQUEE_KEYSTORE_PASS") ?: "marquee"
+            keyAlias = System.getenv("MARQUEE_KEY_ALIAS") ?: "marquee"
+            keyPassword = System.getenv("MARQUEE_KEY_PASS") ?: "marquee"
         }
     }
 
     buildTypes {
         release {
-            // R8 makes Compose noticeably faster on TV boxes.
+            // R8 + resource shrinking makes Compose noticeably faster and trimmer on TV boxes.
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("marquee")
         }
@@ -65,7 +66,7 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
+    val composeBom = platform("androidx.compose:compose-bom:2025.05.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
@@ -86,7 +87,7 @@ dependencies {
     // QR codes for "Set up from your phone".
     implementation("com.google.zxing:core:3.5.3")
 
-    val media3 = "1.5.0"
+    val media3 = "1.9.0"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
@@ -95,7 +96,9 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     // Software decoders for DTS / TrueHD / E-AC3 audio that most TV boxes can't decode natively.
     // Must match the media3 version above (Jellyfin publishes one build per media3 release).
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
+    // Android TV Home Screen "Watch Next" integration.
+    implementation("androidx.tvprovider:tvprovider:1.1.0")
 
     // Direct YouTube streams for the trailers behind the billboard (played by Media3, no web page).
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")

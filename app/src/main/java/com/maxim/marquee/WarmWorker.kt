@@ -29,6 +29,7 @@ class WarmWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val w = (112 * d).toInt()
             val h = (168 * d).toInt()
             val loader = coil.Coil.imageLoader(applicationContext)
+            runCatching { com.maxim.marquee.data.WatchNext.syncFromStore(applicationContext) }
             for ((a, c) in catalogs) {
                 if (isStopped) break
                 val items = withTimeoutOrNull(20_000) { runCatching { Repo.catalog(a, c) }.getOrNull() } ?: continue

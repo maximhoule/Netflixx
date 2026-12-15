@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -72,9 +73,11 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import java.util.Locale
 
-enum class Panel { NONE, AUDIO_SUBS, SPEED, PICTURE, EPISODES, INFO }
+enum class Panel { NONE, AUDIO_SUBS, SOURCES, CHANNELS, CHAPTERS, SLEEP, SPEED, PICTURE, EPISODES, INFO }
 
 data class EpisodeRef(val id: String, val label: String, val title: String)
+data class SourceRef(val index: Int, val label: String, val detail: String)
+data class ChannelRef(val type: String, val id: String, val name: String, val row: String = "")
 
 /** Everything the on-screen controls show; written by the player activity, read by Compose. */
 @Stable
@@ -116,6 +119,21 @@ class PlayerUiState {
     var marks by mutableStateOf<List<Pair<Float, Float>>>(emptyList())
     /** Named chapters: start (ms) and name. */
     var chapters by mutableStateOf<List<Pair<Long, String>>>(emptyList())
+    var behindLive by mutableStateOf(false)
+    var spoilerFree by mutableStateOf(false)
+    var sources by mutableStateOf<List<SourceRef>>(emptyList())
+    var sourceIndex by mutableIntStateOf(0)
+    var channels by mutableStateOf<List<ChannelRef>>(emptyList())
+    var lastChannel by mutableStateOf<ChannelRef?>(null)
+    var multiviewTitle by mutableStateOf<String?>(null)
+    var multiviewFocus by mutableIntStateOf(0)
+    var audioDelayMs by mutableIntStateOf(0)
+    var dialogueBoost by mutableIntStateOf(0)
+    var volumeGainDb by mutableIntStateOf(0)
+    var sleepTimerSec by mutableIntStateOf(0)
+    var sleepEndOfEp by mutableStateOf(false)
+    var forceSwVideo by mutableStateOf(false)
+    var searchingSubs by mutableStateOf(false)
 }
 
 private val THUMB_H = 126.dp
@@ -161,6 +179,27 @@ interface PlayerHost {
     fun switchLighter()
     /** Too heavy, but stay: build a long buffer before carrying on. */
     fun keepHeavy()
+    fun switchSource(index: Int)
+    fun switchChannel(ch: ChannelRef)
+    fun switchLastChannel()
+    fun startMultiview(ch: ChannelRef)
+    fun stopMultiview()
+    fun swapMultiviewAudio()
+    fun expandMultiview()
+    fun jumpToLive()
+    fun seekToChapter(ms: Long)
+    fun stepChapter(dir: Int)
+    fun setSubColor(v: Int)
+    fun subColor(): Int
+    fun setSubOffset(v: Int)
+    fun subOffset(): Int
+    fun setDialogueBoost(v: Int)
+    fun setVolumeGain(db: Int)
+    fun shiftAudioDelay(deltaMs: Int)
+    fun setSleepTimer(minutes: Int, endOfEpisode: Boolean = false)
+    fun searchMoreSubtitles()
+    fun setSpoilerFree(on: Boolean)
+    fun toggleSoftwareVideo()
 }
 
 /** <i>…</i> → italics. */
@@ -186,9 +225,15 @@ private fun ExternalSubtitle(host: PlayerHost, ui: PlayerUiState, modifier: Modi
     @Suppress("UNUSED_VARIABLE") val tick = ui.settingsTick
     val scale = when (host.subSize()) { 0 -> 0.8f; 2 -> 1.3f; 3 -> 1.6f; else -> 1.05f }
     val boxed = host.subStyle() == 1
+    val fg = when (host.subColor()) {
+        1 -> Color(0xB8FFFFFF)
+        2 -> Color(0x8FFFFFFF)
+        3 -> Color(0xFFE8C547)
+        else -> Color.White
+    }
     Text(
         subtitleText(text),
-        color = Color.White,
+        color = fg,
         fontSize = (27 * scale).sp,
         lineHeight = (35 * scale).sp,
         fontWeight = FontWeight.SemiBold,
@@ -272,9 +317,40 @@ private data class TrackOpt(val group: Tracks.Group?, val index: Int, val label:
 
 @OptIn(UnstableApi::class)
 @Composable
-fun PlayerScreen(host: PlayerHost, ui: PlayerUiState, playerView: PlayerView) {
+fun PlayerScreen(host: PlayerHost, ui: PlayerUiState, playerView: PlayerView, secondView: PlayerView? = null) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(factory = { playerView }, modifier = Modifier.fillMaxSize(), update = { it.resizeMode = ui.resize })
+        if (ui.multiviewTitle != null && secondView != null) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .border(if (ui.multiviewFocus == 0) 3.dp else 0.dp, if (ui.multiviewFocus == 0) C.Red else Color.Transparent),
+                ) {
+                    AndroidView(factory = { playerView }, modifier = Modifier.fillMaxSize(), update = { it.resizeMode = ui.resize })
+                    Text(
+                        (if (ui.multiviewFocus == 0) "🔊 " else "🔇 ") + host.title,
+                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                            .background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .border(if (ui.multiviewFocus == 1) 3.dp else 0.dp, if (ui.multiviewFocus == 1) C.Red else Color.Transparent),
+                ) {
+                    AndroidView(factory = { secondView }, modifier = Modifier.fillMaxSize(), update = { it.resizeMode = ui.resize })
+                    Text(
+                        (if (ui.multiviewFocus == 1) "🔊 " else "🔇 ") + (ui.multiviewTitle ?: ""),
+                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                            .background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        } else {
+            AndroidView(factory = { playerView }, modifier = Modifier.fillMaxSize(), update = { it.resizeMode = ui.resize })
+        }
 
         if (ui.buffering) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -306,9 +382,15 @@ fun PlayerScreen(host: PlayerHost, ui: PlayerUiState, playerView: PlayerView) {
             }
         }
 
+        val subBottom = when (host.subOffset()) {
+            1 -> if (ui.controls) 240.dp else 108.dp
+            2 -> if (ui.controls) 270.dp else 156.dp
+            3 -> if (ui.controls) 195.dp else 28.dp
+            else -> if (ui.controls) 210.dp else 60.dp
+        }
         ExternalSubtitle(
             host, ui,
-            Modifier.align(Alignment.BottomCenter).padding(bottom = if (ui.controls) 210.dp else 60.dp, start = 120.dp, end = 120.dp),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = subBottom, start = 120.dp, end = 120.dp),
         )
 
         if (ui.controls) Controls(host, ui)
@@ -426,48 +508,81 @@ private fun Controls(host: PlayerHost, ui: PlayerUiState) {
                     SeekThumb(img, THUMB_H, Modifier.offset(x = x))
                 }
             }
+            val hideTime = ui.spoilerFree && !ui.live
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(formatTime(ui.position), color = Color.White, fontSize = 15.sp, modifier = Modifier.width(TIME_W))
+                Text(if (hideTime) "••:••" else formatTime(ui.position), color = Color.White, fontSize = 15.sp, modifier = Modifier.width(TIME_W))
                 Spacer(Modifier.width(16.dp))
-                SeekBar(host, ui, Modifier.weight(1f))
+                SeekBar(host, ui, Modifier.weight(1f), hideProgress = hideTime)
                 Spacer(Modifier.width(16.dp))
                 if (ui.live) {
-                    Box(Modifier.width(TIME_W), contentAlignment = Alignment.CenterEnd) {
-                        Text(
-                            "LIVE", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.background(C.Red, RoundedCornerShape(3.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
+                    Box(Modifier.width(96.dp), contentAlignment = Alignment.CenterEnd) {
+                        Tile(shape = RoundedCornerShape(4.dp), focusedScale = 1.06f, border = false, onClick = { host.jumpToLive() }) { f ->
+                            val bg = when {
+                                f -> Color.White
+                                ui.behindLive -> Color(0xFF4A4A4A)
+                                else -> C.Red
+                            }
+                            Text(
+                                if (ui.behindLive) "● GO LIVE" else "● LIVE",
+                                color = if (f) Color.Black else Color.White,
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.background(bg, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 } else {
                     Text(
-                        "-" + formatTime(ui.duration - ui.position), color = Color.White, fontSize = 15.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.width(TIME_W),
+                        if (hideTime) "SPOILER-FREE" else "-" + formatTime(ui.duration - ui.position),
+                        color = if (hideTime) C.Dim else Color.White,
+                        fontSize = if (hideTime) 11.sp else 15.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        modifier = Modifier.width(if (hideTime) 96.dp else TIME_W),
                     )
                 }
             }
-            // When it finishes, by the clock (at the current speed).
-            if (!ui.live && ui.duration > 0) {
-                val ctx = androidx.compose.ui.platform.LocalContext.current
-                val left = ((ui.duration - ui.position) / ui.speed.coerceAtLeast(0.25f)).toLong()
-                val endsAt = android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(System.currentTimeMillis() + left))
-                Text(
-                    "Ends at $endsAt", color = C.Dim, fontSize = 13.sp,
-                    modifier = Modifier.align(Alignment.End).padding(top = 4.dp),
-                )
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                if (ui.sleepEndOfEp || ui.sleepTimerSec > 0) {
+                    val sleepLbl = if (ui.sleepEndOfEp) "Sleep: end of episode" else "Sleep: ${(ui.sleepTimerSec + 59) / 60}m"
+                    Text(sleepLbl, color = Color(0xFFFFD54F), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(16.dp))
+                }
+                if (!ui.live && !hideTime && ui.duration > 0) {
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    val left = ((ui.duration - ui.position) / ui.speed.coerceAtLeast(0.25f)).toLong()
+                    val endsAt = android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(System.currentTimeMillis() + left))
+                    Text("Ends at $endsAt", color = C.Dim, fontSize = 13.sp)
+                }
             }
-            Spacer(Modifier.height(20.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PlayerButton(
                     if (ui.playing) PlayerIcons.Pause else PlayerIcons.Play,
                     if (ui.playing) "Pause" else "Play",
                     fr = playFr,
                 ) { host.togglePlay() }
-                PlayerButton(PlayerIcons.Replay, "Back 10s") { host.seekBy(-10_000) }
-                PlayerButton(PlayerIcons.Forward, "Forward 10s") { host.seekBy(10_000) }
+                if (!ui.live) {
+                    PlayerButton(PlayerIcons.Replay, "Back 10s") { host.seekBy(-10_000) }
+                    PlayerButton(PlayerIcons.Forward, "Forward 10s") { host.seekBy(10_000) }
+                }
+                if (ui.channels.isNotEmpty()) {
+                    PlayerButton(PlayerIcons.Episodes, "Live Games", alwaysLabel = ui.live) { host.openPanel(Panel.CHANNELS) }
+                }
+                if (ui.lastChannel != null && ui.live) {
+                    PlayerButton(PlayerIcons.Restart, "Last Game") { host.switchLastChannel() }
+                }
+                if (ui.multiviewTitle != null) {
+                    PlayerButton(PlayerIcons.Picture, "Swap Audio") { host.swapMultiviewAudio() }
+                    PlayerButton(PlayerIcons.Next, "Expand") { host.expandMultiview() }
+                }
+                if (ui.sources.size > 1) {
+                    PlayerButton(Icons.AutoMirrored.Filled.List, "Sources") { host.openPanel(Panel.SOURCES) }
+                }
                 if (host.episodes.size > 1) PlayerButton(PlayerIcons.Episodes, "Episodes") { host.openPanel(Panel.EPISODES) }
+                if (ui.chapters.isNotEmpty()) PlayerButton(Icons.AutoMirrored.Filled.List, "Chapters") { host.openPanel(Panel.CHAPTERS) }
                 PlayerButton(PlayerIcons.Subtitles, "Audio & Subtitles") { host.openPanel(Panel.AUDIO_SUBS) }
-                PlayerButton(PlayerIcons.Speed, "Speed" + if (ui.speed != 1f) " ${ui.speed}x" else "") { host.openPanel(Panel.SPEED) }
+                if (!ui.live) PlayerButton(PlayerIcons.Speed, "Speed" + if (ui.speed != 1f) " ${ui.speed}x" else "") { host.openPanel(Panel.SPEED) }
                 PlayerButton(PlayerIcons.Picture, "Picture") { host.openPanel(Panel.PICTURE) }
+                PlayerButton(PlayerIcons.Speed, if (ui.sleepEndOfEp || ui.sleepTimerSec > 0) "Sleep On" else "Sleep") { host.openPanel(Panel.SLEEP) }
                 PlayerButton(Icons.Filled.Info, "Info") { host.openPanel(Panel.INFO) }
                 Spacer(Modifier.weight(1f))
                 if (host.next != null) PlayerButton(PlayerIcons.Next, "Next Episode", alwaysLabel = true) { host.playNext(false) }
@@ -500,11 +615,11 @@ private fun PlayerButton(
 }
 
 @Composable
-private fun SeekBar(host: PlayerHost, ui: PlayerUiState, modifier: Modifier) {
+private fun SeekBar(host: PlayerHost, ui: PlayerUiState, modifier: Modifier, hideProgress: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
     val dur = ui.duration.coerceAtLeast(1)
-    val frac = (ui.position.toFloat() / dur).coerceIn(0f, 1f)
-    val buf = (ui.buffered.toFloat() / dur).coerceIn(0f, 1f)
+    val frac = if (hideProgress) 0f else (ui.position.toFloat() / dur).coerceIn(0f, 1f)
+    val buf = if (hideProgress) 0f else (ui.buffered.toFloat() / dur).coerceIn(0f, 1f)
     Box(
         modifier
             .height(30.dp)
@@ -520,6 +635,8 @@ private fun SeekBar(host: PlayerHost, ui: PlayerUiState, modifier: Modifier) {
                 when (e.key) {
                     Key.DirectionLeft -> { host.seekBy(-step); true }
                     Key.DirectionRight -> { host.seekBy(step); true }
+                    Key.DirectionUp -> if (ui.chapters.isNotEmpty()) { host.stepChapter(1); true } else false
+                    Key.DirectionDown -> if (ui.chapters.isNotEmpty()) { host.stepChapter(-1); true } else false
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { host.togglePlay(); true }
                     else -> false
                 }
@@ -565,6 +682,10 @@ private fun PanelOverlay(host: PlayerHost, ui: PlayerUiState) {
         ) {
             when (ui.panel) {
                 Panel.AUDIO_SUBS -> AudioSubsPanel(host, ui)
+                Panel.SOURCES -> SourcesPanel(host, ui)
+                Panel.CHANNELS -> ChannelsPanel(host, ui)
+                Panel.CHAPTERS -> ChaptersPanel(host, ui)
+                Panel.SLEEP -> SleepPanel(host, ui)
                 Panel.SPEED -> SpeedPanel(host, ui)
                 Panel.PICTURE -> PicturePanel(host, ui)
                 Panel.EPISODES -> EpisodesPanel(host)
@@ -657,6 +778,31 @@ private fun AudioSubsPanel(host: PlayerHost, ui: PlayerUiState) {
                         sub = "Quieter loud scenes, clearer voices",
                     ) { host.setNightMode(!ui.nightMode) }
                 }
+                item {
+                    val boostLabel = when (ui.dialogueBoost) { 1 -> "+3 dB"; 2 -> "+6 dB"; else -> "Off" }
+                    OptionRow(
+                        "Dialogue boost: $boostLabel", ui.dialogueBoost > 0,
+                        sub = "Lifts speech without compressing movie dynamics",
+                    ) { host.setDialogueBoost((ui.dialogueBoost + 1) % 3) }
+                }
+                item {
+                    val gainLabel = if (ui.volumeGainDb == 0) "Off" else "+${ui.volumeGainDb} dB"
+                    OptionRow(
+                        "Volume boost: $gainLabel", ui.volumeGainDb > 0,
+                        sub = "Boosts quiet live broadcasts and web rips",
+                    ) { host.setVolumeGain(when (ui.volumeGainDb) { 0 -> 3; 3 -> 6; 6 -> 9; else -> 0 }) }
+                }
+                item {
+                    Text(
+                        "Audio lip-sync: " + if (ui.audioDelayMs == 0) "0 ms" else "+${ui.audioDelayMs} ms",
+                        color = C.Dim, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp),
+                    )
+                }
+                item { OptionRow("Delay audio +50 ms", false, sub = "For Bluetooth / soundbar sync") { host.shiftAudioDelay(50) } }
+                if (ui.audioDelayMs > 0) {
+                    item { OptionRow("Reduce audio delay −50 ms", false) { host.shiftAudioDelay(-50) } }
+                    item { OptionRow("Reset audio delay", false) { host.shiftAudioDelay(-ui.audioDelayMs) } }
+                }
             }
         }
         Column(Modifier.weight(1f)) {
@@ -684,6 +830,14 @@ private fun AudioSubsPanel(host: PlayerHost, ui: PlayerUiState) {
                     item { OptionRow("Show subtitles earlier", false, sub = "−0.5 s") { host.shiftSubtitles(-500) } }
                     item { OptionRow("Show subtitles later", false, sub = "+0.5 s") { host.shiftSubtitles(500) } }
                     if (ui.subDelay != 0L) item { OptionRow("Reset timing", false) { host.shiftSubtitles(0) } }
+                }
+                item {
+                    Spacer(Modifier.height(12.dp))
+                    OptionRow(
+                        if (ui.searchingSubs) "Searching subtitle addons…" else "Search more subtitles",
+                        false,
+                        sub = "Query your subtitle addons fresh without restarting",
+                    ) { if (!ui.searchingSubs) host.searchMoreSubtitles() }
                 }
             }
         }
@@ -715,16 +869,35 @@ private fun PicturePanel(host: PlayerHost, ui: PlayerUiState) {
     )
     val sizes = listOf("Small", "Medium", "Large", "Extra large")
     val styles = listOf("White with shadow", "On a dark box")
+    val colors = listOf("Bright white", "Dim white (70% HDR)", "Soft gray (55% HDR)", "Warm yellow")
+    val offsets = listOf("Default position", "Higher", "Highest", "Lower")
     PanelTitle("Picture & subtitles")
     LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
         item { Text("Zoom", color = C.Dim, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp, bottom = 4.dp)) }
         itemsIndexed(modes) { _, (m, label) ->
             OptionRow(label, ui.resize == m, if (ui.resize == m) fr else null) { host.setResize(m) }
         }
+        item { Text("Video & sports", color = C.Dim, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 4.dp)) }
+        item {
+            OptionRow(
+                "Software video decoder", ui.forceSwVideo,
+                sub = "Turn on if this stream shows green or corrupt frames",
+            ) { host.toggleSoftwareVideo() }
+        }
+        item {
+            OptionRow(
+                "Spoiler-free mode", ui.spoilerFree,
+                sub = "Hides total duration and end time on replays",
+            ) { host.setSpoilerFree(!ui.spoilerFree) }
+        }
         item { Text("Subtitle size", color = C.Dim, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 4.dp)) }
         itemsIndexed(sizes) { i, label -> OptionRow(label, host.subSize() == i) { host.setSubSize(i) } }
         item { Text("Subtitle style", color = C.Dim, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 4.dp)) }
         itemsIndexed(styles) { i, label -> OptionRow(label, host.subStyle() == i) { host.setSubStyle(i) } }
+        item { Text("Subtitle color (HDR)", color = C.Dim, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 4.dp)) }
+        itemsIndexed(colors) { i, label -> OptionRow(label, host.subColor() == i) { host.setSubColor(i) } }
+        item { Text("Subtitle height", color = C.Dim, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 4.dp)) }
+        itemsIndexed(offsets) { i, label -> OptionRow(label, host.subOffset() == i) { host.setSubOffset(i) } }
     }
 }
 
@@ -789,5 +962,98 @@ private fun TooHeavyCard(host: PlayerHost, needMbps: Int, haveMbps: Int, modifie
         }
         Spacer(Modifier.height(10.dp))
         Text("Keep this one (or Back) waits for a longer buffer, about a minute, then carries on.", color = Color(0xFF8A8A8A), fontSize = 12.sp)
+    }
+}
+
+
+@Composable
+private fun SourcesPanel(host: PlayerHost, ui: PlayerUiState) {
+    val fr = remember { FocusRequester() }
+    FocusFirstSelected(fr)
+    PanelTitle("Switch source")
+    LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
+        itemsIndexed(ui.sources) { _, src ->
+            val sel = src.index == ui.sourceIndex
+            OptionRow(src.label, sel, if (sel) fr else null, sub = src.detail.ifBlank { null }) {
+                if (!sel) host.switchSource(src.index)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelsPanel(host: PlayerHost, ui: PlayerUiState) {
+    val fr = remember { FocusRequester() }
+    FocusFirstSelected(fr)
+    PanelTitle("Live games")
+    LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
+        if (ui.multiviewTitle != null) {
+            item {
+                OptionRow("Exit 2-Up Split-Screen", false, fr, sub = "Return to single full-screen game") { host.stopMultiview() }
+            }
+            item {
+                OptionRow("Swap audio focus", false, sub = "Currently listening to " + if (ui.multiviewFocus == 0) host.title else ui.multiviewTitle) {
+                    host.swapMultiviewAudio()
+                }
+            }
+            item {
+                OptionRow("Expand active game full-screen", false) { host.expandMultiview() }
+            }
+        }
+        ui.lastChannel?.let { prev ->
+            item {
+                OptionRow("Back to ${prev.name}", false, if (ui.multiviewTitle == null) fr else null, sub = "Last watched game") {
+                    host.switchLastChannel()
+                }
+            }
+        }
+        itemsIndexed(ui.channels) { i, ch ->
+            val isCurrent = ch.id == host.currentVideoId || ch.name.equals(host.title, ignoreCase = true)
+            val useFr = i == 0 && ui.multiviewTitle == null && ui.lastChannel == null
+            OptionRow(ch.name, isCurrent, if (useFr) fr else null, sub = ch.row.ifBlank { "Watch full-screen" }) {
+                if (!isCurrent) host.switchChannel(ch)
+            }
+            if (!isCurrent) {
+                OptionRow("  ↳ Open in 2-Up Split-Screen", false, sub = "Watch alongside ${host.title}") {
+                    host.startMultiview(ch)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChaptersPanel(host: PlayerHost, ui: PlayerUiState) {
+    val fr = remember { FocusRequester() }
+    FocusFirstSelected(fr)
+    val currentIdx = ui.chapters.indexOfLast { it.first <= ui.position }.coerceAtLeast(0)
+    PanelTitle("Chapters")
+    LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
+        itemsIndexed(ui.chapters) { i, (ms, name) ->
+            OptionRow(name.ifBlank { "Chapter ${i + 1}" }, i == currentIdx, if (i == currentIdx) fr else null, sub = formatTime(ms)) {
+                host.seekToChapter(ms)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepPanel(host: PlayerHost, ui: PlayerUiState) {
+    val fr = remember { FocusRequester() }
+    FocusFirstSelected(fr)
+    val presets = listOf(0 to "Off", 15 to "15 minutes", 30 to "30 minutes", 45 to "45 minutes", 60 to "60 minutes", 90 to "90 minutes")
+    PanelTitle("Sleep timer")
+    LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
+        itemsIndexed(presets) { i, (min, label) ->
+            val selected = !ui.sleepEndOfEp && ((min == 0 && ui.sleepTimerSec <= 0) || (min > 0 && ui.sleepTimerSec > 0 && (ui.sleepTimerSec + 59) / 60 in (min - 1)..min))
+            OptionRow(label, selected, if (i == 0) fr else null) { host.setSleepTimer(min, endOfEpisode = false) }
+        }
+        if (host.next != null || !ui.live) {
+            item {
+                OptionRow("End of current video", ui.sleepEndOfEp, sub = "Pauses and exits when this finishes") {
+                    host.setSleepTimer(0, endOfEpisode = true)
+                }
+            }
+        }
     }
 }

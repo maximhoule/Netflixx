@@ -78,7 +78,7 @@ object Repo {
     var addons: List<Addon> = emptyList()
         private set
 
-    private val metaCache = LruCache<String, MetaItem>(400)
+    private val metaCache by lazy { LruCache<String, MetaItem>(400) }
 
     val signature: String get() = addons.joinToString("|") { it.transportUrl }
 
@@ -129,9 +129,14 @@ object Repo {
         RegexOption.IGNORE_CASE,
     )
 
+    private val LIVE_TYPES = setOf("tv", "channel", "channels", "events", "event", "sports", "sport", "live")
+
+    /** True for live TV / live sports catalog item types. */
+    fun isLiveType(type: String): Boolean = type.lowercase() in LIVE_TYPES
+
     /** Sports and live TV: live-channel catalog types, or a sports/live name on the catalog or its addon. */
     fun isSports(a: Addon, c: Catalog): Boolean =
-        c.type.lowercase() in setOf("tv", "channel", "channels", "events", "event", "sports", "sport", "live") ||
+        isLiveType(c.type) ||
             SPORTS.containsMatchIn(c.name) || SPORTS.containsMatchIn(c.id) || SPORTS.containsMatchIn(a.name)
 
     private val RECAP = Regex("recap|highlight|replay|full match|condensed|re-?watch|vod", RegexOption.IGNORE_CASE)
@@ -145,10 +150,15 @@ object Repo {
             a.catalogs.filter { it.browsable && (type == null || it.type == type) }.map { a to it }
         }
 
-    /** A catalog page. [cachedOnly] returns the copy saved last time (instantly, no network) or nothing. */
-    suspend fun catalog(a: Addon, c: Catalog, skip: Int = 0, cachedOnly: Boolean = false): List<MetaItem> {
+    /** A catalog page. [cachedOnly] reads disk cache only; [freshOnly] bypasses HTTP cache (live sports). */
+    suspend fun catalog(a: Addon, c: Catalog, skip: Int = 0, cachedOnly: Boolean = false, freshOnly: Boolean = false): List<MetaItem> {
         val extra = if (skip > 0) "/skip=$skip" else ""
-        val o = Http.getJson("${a.base}/catalog/${c.type}/${enc(c.id)}$extra.json", if (cachedOnly) Fetch.CACHED_ONLY else Fetch.NORMAL)
+        val mode = when {
+            cachedOnly -> Fetch.CACHED_ONLY
+            freshOnly -> Fetch.NETWORK_ONLY
+            else -> Fetch.NORMAL
+        }
+        val o = Http.getJson("${a.base}/catalog/${c.type}/${enc(c.id)}$extra.json", mode)
             ?: return emptyList()
         return withContext(Dispatchers.Default) { o.arr("metas").objects().mapNotNull { MetaItem.parse(it, c.type) } }
     }
@@ -211,8 +221,9 @@ object Repo {
      */
     suspend fun bestStreams(type: String, videoId: String): List<StreamItem> {
         if (Emby.isEmby(videoId)) return Emby.streams(videoId)
-        // Your own server's copy (if any) is looked up in parallel and always listed first.
-        val emby: Deferred<List<StreamItem>>? = if (Emby.connected) {
+        // Your own server's copy (if any) is looked up in parallel and always listed first (movies & series only).
+        val checkEmby = Emby.connected && !isLiveType(type)
+        val emby: Deferred<List<StreamItem>>? = if (checkEmby) {
             AppScope.async { safe { Emby.streamsForTitle(type, videoId) } ?: emptyList<StreamItem>() }
         } else null
         val fromAddons = addonStreams(type, videoId)
@@ -252,18 +263,19 @@ object Repo {
             send(Triple(0, embyAddon, Emby.streams(videoId)))
             return@channelFlow
         }
-        if (Emby.connected) launch { send(Triple(0, embyAddon, safe { Emby.streamsForTitle(type, videoId) } ?: emptyList())) }
+        if (Emby.connected && !isLiveType(type)) launch { send(Triple(0, embyAddon, safe { Emby.streamsForTitle(type, videoId) } ?: emptyList())) }
         streamAddons(type, videoId).forEachIndexed { i, a ->
             launch { send(Triple(i + 1, a, fetchStreams(a, type, videoId))) }
         }
     }
 
-    suspend fun subtitles(type: String, videoId: String): List<SubTrack> = coroutineScope {
+    suspend fun subtitles(type: String, videoId: String, fresh: Boolean = false): List<SubTrack> = coroutineScope {
         if (Emby.isEmby(videoId)) return@coroutineScope emptyList()
+        val mode = if (fresh) Fetch.NETWORK_ONLY else Fetch.NORMAL
         addons.filter { it.supports("subtitles", type, videoId) }.map { a ->
             async {
-                withTimeoutOrNull(6_000) {
-                    Http.getMapped("${a.base}/subtitles/$type/${enc(videoId)}.json") { o ->
+                withTimeoutOrNull(if (fresh) 10_000 else 6_000) {
+                    Http.getMapped("${a.base}/subtitles/$type/${enc(videoId)}.json", mode) { o ->
                         o.arr("subtitles").objects().mapNotNull { SubTrack.parse(it, a.name) }
                     }
                 } ?: emptyList()

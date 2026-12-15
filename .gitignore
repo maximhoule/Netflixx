@@ -4,3 +4,7 @@ local.properties
 *.iml
 .idea/
 .DS_Store
+__pycache__/
+*.pyc
+*.pyo
+*.keystore

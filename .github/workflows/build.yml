@@ -3,7 +3,6 @@ name: Build APK
 on:
   push:
     branches: [main]
-    # Test tooling changes don't need a new app release.
     paths-ignore:
       - ".github/workflows/emulator.yml"
       - ".github/workflows/perf.yml"
@@ -20,6 +19,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Auto-unpack uploaded update zip and clean root
+        run: |
+          echo "=== Files currently in repo ==="
+          ls -la
+          ZIP=""
+          for f in marquee-*.zip Netflixx-main-*.zip *.zip download; do
+            if [ -f "$f" ] && unzip -l "$f" 2>/dev/null | grep -q "settings.gradle.kts"; then
+              ZIP="$f"
+              break
+            fi
+          done
+          echo "Found zip: '$ZIP'"
+          if [ -n "$ZIP" ]; then
+            TMPD=$(mktemp -d)
+            unzip -oq "$ZIP" -d "$TMPD"
+            SRC="$TMPD"
+            if [ -d "$TMPD/Netflixx-main" ] && [ -f "$TMPD/Netflixx-main/settings.gradle.kts" ]; then
+              SRC="$TMPD/Netflixx-main"
+            fi
+            rm -rf "$SRC/.github"
+            find . -maxdepth 1 ! -name '.' ! -name '.git' ! -name '.github' -exec rm -rf {} +
+            cp -a "$SRC/." .
+            rm -rf "$TMPD"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "Unpack update zip and clean repo"
+              git push origin HEAD:main || true
+            fi
+          fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,6 +59,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+
+      - name: Restore signing keystore from secret (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.MARQUEE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > app/marquee.jks
+          fi
 
       - name: Build signed APK
         run: |

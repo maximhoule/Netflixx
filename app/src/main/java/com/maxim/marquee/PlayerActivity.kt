@@ -1049,18 +1049,15 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
         ui.position = target
         if (!ui.controls) flash((if (ms < 0) "◀◀  " else "▶▶  ") + formatTime(target))
         showThumb(target)
-        runCatching { player.setScrubbingModeEnabled(true) }
         seekJob?.cancel()
         seekJob = lifecycleScope.launch {
-            delay(320)
+            delay(300)
             val t = seekTarget ?: return@launch
             seekTarget = null
             lastSeekAt = System.currentTimeMillis()
             player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             player.seekTo(t)
             player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT)
-            delay(180)
-            runCatching { player.setScrubbingModeEnabled(false) }
         }
     }
 

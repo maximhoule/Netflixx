@@ -178,7 +178,7 @@ data class MetaItem(
         private val CLEAN_HOSTS = listOf(
             "image.tmdb.org", "metahub.space", "fanart.tv", "thetvdb.com", "media-amazon.com", "ytimg.com", "tvmaze.com",
         )
-        private val BADGED = listOf("ratingposterdb", "rpdb", "rating", "badge", "erdb", "top-poster", "topposter")
+        private val BADGED = listOf("ratingposterdb", "rpdb", "rating", "badge", "erdb", "top-poster", "topposter", "posterdb", "imdb-badge", "rt-badge", "metacritic", "stremio-rpdb")
 
         fun parse(o: JSONObject, fallbackType: String? = null): MetaItem? {
             val id = o.str("id") ?: o.str("imdb_id") ?: return null

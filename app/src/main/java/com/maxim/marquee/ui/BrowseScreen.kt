@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
 import com.maxim.marquee.data.Store
 import kotlinx.coroutines.delay
@@ -124,7 +125,7 @@ private val NAV_TEXT_TABS = listOf(Tab.HOME, Tab.SERIES, Tab.MOVIES, Tab.SPORTS,
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TopNav(model: AppModel, requesters: Map<Tab, FocusRequester>) {
-    Box(Modifier.fillMaxWidth().height(TOP_BAR + 24.dp).background(Brush.verticalGradient(0f to Color(0xB3000000), 1f to Color.Transparent)))
+    Box(Modifier.fillMaxWidth().height(TOP_BAR + 28.dp).background(Brush.verticalGradient(0f to Color(0xCC000000), 1f to Color.Transparent)))
     Row(
         Modifier
             .fillMaxWidth()
@@ -198,6 +199,23 @@ fun TopNav(model: AppModel, requesters: Map<Tab, FocusRequester>) {
             }
             Spacer(Modifier.width(16.dp))
         }
+        val clockCtx = androidx.compose.ui.platform.LocalContext.current
+        var clockText by remember {
+            mutableStateOf(android.text.format.DateFormat.getTimeFormat(clockCtx).format(java.util.Date()))
+        }
+        LaunchedEffect(Unit) {
+            while (true) {
+                clockText = android.text.format.DateFormat.getTimeFormat(clockCtx).format(java.util.Date())
+                delay(30_000)
+            }
+        }
+        Text(
+            clockText,
+            color = Color(0xFFD4D4D4),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(end = 16.dp),
+        )
         if (Tab.PROFILE in tabs) {
             Tile(
                 modifier = Modifier.size(38.dp),
@@ -266,7 +284,22 @@ fun BrowseScreen(model: AppModel, b: BrowseState, active: Boolean = true) {
 
             val hasCatalogs = b.rows.any { it.source !is RowSource.Continue && it.source !is RowSource.NewEpisodes }
             val err = model.addonError
-            Box(Modifier.fillMaxWidth().weight(1f).padding(start = 34.dp)) {
+            var selectedLeague by remember(b) { mutableStateOf<String?>(null) }
+            if (b.sportsOnly && b.rows.isNotEmpty()) {
+                val leagueNames = remember(b.rows.size, model.sportsVersion) {
+                    b.rows.filter { !b.rowItems[it.key].isNullOrEmpty() }.map { it.title }.distinct()
+                }
+                SportsQuickBar(
+                    model = model,
+                    leagues = leagueNames,
+                    selectedLeague = selectedLeague,
+                    onSelectLeague = { selectedLeague = it },
+                )
+            }
+            val visibleRows = if (b.sportsOnly && selectedLeague != null) {
+                b.rows.filter { it.title == selectedLeague }
+            } else b.rows
+            Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().padding(start = 34.dp)) {
                 if (err != null && !hasCatalogs) {
                     AddonErrorPanel(model, err)
                 } else if (b.rows.isNotEmpty() && b.rows.all { b.loaded[it.key] == true && b.rowItems[it.key].isNullOrEmpty() }) {
@@ -322,12 +355,7 @@ fun BrowseScreen(model: AppModel, b: BrowseState, active: Boolean = true) {
                                 .focusGroup(),
                             contentPadding = PaddingValues(bottom = 300.dp),
                         ) {
-                            if (b.sportsOnly) {
-                                item(key = "sports-toolbar", contentType = "sports-bar") {
-                                    SportsQuickBar(model)
-                                }
-                            }
-                            items(b.rows, key = { it.key }, contentType = { it.source::class.simpleName }) { row ->
+                            items(visibleRows, key = { it.key }, contentType = { it.source::class.simpleName }) { row ->
                                 CatalogRow(model, b, row, rowSpec)
                             }
                         }
@@ -341,12 +369,12 @@ fun BrowseScreen(model: AppModel, b: BrowseState, active: Boolean = true) {
 @Composable
 private fun HeroBackdrop(model: AppModel, b: BrowseState, active: Boolean, modifier: Modifier) {
     val hero = b.hero
-    // On an episode you're watching: that episode's own picture.
-    val bg = rememberHeroEpisode(b)?.art ?: b.heroMeta?.backdropUrl ?: hero?.meta?.backdropUrl
+    val heroMeta = b.heroMeta
+    val extras = (heroMeta ?: hero?.meta)?.let { rememberExtras(it) }
+    // Prefer clean TMDB backdrop when available so RPDB/badged addon art never clutters the billboard.
+    val bg = rememberHeroEpisode(b)?.art ?: extras?.backdrop ?: heroMeta?.backdropUrl ?: hero?.meta?.backdropUrl
     // Trailer behind the billboard once you rest on a title for a couple of seconds.
     val trailersOn = Store.trailerMode != 0 && active
-    val heroMeta = b.heroMeta
-    val extras = heroMeta?.let { rememberExtras(it) }
     val ids = (heroMeta?.trailers ?: emptyList()) + (extras?.trailers ?: emptyList())
     LaunchedEffect(ids.joinToString(","), hero?.meta?.id, trailersOn) {
         if (!trailersOn) return@LaunchedEffect
@@ -404,45 +432,79 @@ private fun BoxScope.HeroInfo(model: AppModel, b: BrowseState, full: Boolean, pl
         val m = b.heroMeta ?: hero.meta
         val extras = rememberExtras(m)
         val ep = rememberHeroEpisode(b)
-        // A new title fades in with its picture instead of snapping (the buttons stay put).
+        // Smooth cross-settle without ever blanking to alpha=0 between items.
         val heroKey = hero.meta.id + "|" + hero.videoId
         val fade = remember { Animatable(1f) }
         var shownKey by remember { mutableStateOf(heroKey) }
         LaunchedEffect(heroKey) {
             if (shownKey != heroKey) {
-                fade.snapTo(0f)
                 shownKey = heroKey
-                fade.animateTo(1f, tween(170))
+                fade.snapTo(0.45f)
+                fade.animateTo(1f, tween(130))
             }
         }
-        val shift = with(LocalDensity.current) { 8.dp.toPx() }
+        val shift = with(LocalDensity.current) { 5.dp.toPx() }
+        val isSport = b.sportsOnly || com.maxim.marquee.data.Repo.isLiveType(m.type)
+        val sportDisp = remember(m.id, m.name, m.releaseInfo, m.description, Store.sportsTimeZone, isSport) {
+            if (isSport) com.maxim.marquee.data.SportsFormat.format(m, Store.sportsTimeZone) else null
+        }
         Column(
-            Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 4.dp).width(580.dp),
+            Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 4.dp).width(600.dp),
         ) {
           Column(
             Modifier.graphicsLayer {
-                val a = if (shownKey != heroKey) 0f else fade.value
-                alpha = a
-                translationY = (1f - a) * shift
+                alpha = fade.value
+                translationY = (1f - fade.value) * shift
             },
           ) {
-            TitleArt(m, big = false, extraLogo = extras?.logo)
-            Spacer(Modifier.height(10.dp))
-            // (the episode gets its own line below, so no "S4:E12" here as well)
-            InfoRow(m, extras?.certification, leading = if (ep != null) hero.badge?.takeIf { it.startsWith("NEXT") }?.let { "NEXT" } else hero.badge ?: model.ribbonFor(m))
-            if (ep != null) {
-                Spacer(Modifier.height(7.dp))
+            if (sportDisp != null) {
                 Text(
-                    ep.video.label + "  ·  " + ep.video.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    sportDisp.title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 35.sp,
                 )
-            }
-            (ep?.summary ?: m.description)?.let {
-                Spacer(Modifier.height(if (ep != null) 4.dp else 7.dp))
-                Text(
-                    it, color = Color(0xFFE6E6E6), fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    lineHeight = 20.sp, modifier = Modifier.width(520.dp),
-                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    hero.badge?.let { bdg ->
+                        Text(
+                            bdg, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black,
+                            modifier = Modifier.background(C.Red, RoundedCornerShape(4.dp)).padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                    sportDisp.badges.forEach { tag ->
+                        Text(
+                            tag, color = Color(0xFFE0E0E0), fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.border(1.dp, Color(0x80FFFFFF), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                    sportDisp.timeLabel?.let { tm ->
+                        Text(tm, color = Color(0xFFE6E6E6), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+                sportDisp.description?.let { desc ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        desc, color = Color(0xFFDADADA), fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        lineHeight = 20.sp, modifier = Modifier.width(540.dp),
+                    )
+                }
+            } else {
+                TitleArt(m, big = false, extraLogo = extras?.logo)
+                Spacer(Modifier.height(10.dp))
+                InfoRow(m, extras?.certification, leading = if (ep != null) hero.badge?.takeIf { it.startsWith("NEXT") }?.let { "NEXT" } else hero.badge ?: model.ribbonFor(m))
+                if (ep != null) {
+                    Spacer(Modifier.height(7.dp))
+                    Text(
+                        ep.video.label + "  ·  " + ep.video.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                (ep?.summary ?: m.description)?.let {
+                    Spacer(Modifier.height(if (ep != null) 4.dp else 7.dp))
+                    Text(
+                        it, color = Color(0xFFE6E6E6), fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        lineHeight = 20.sp, modifier = Modifier.width(520.dp),
+                    )
+                }
             }
           }
             // The buttons only while you're up here; browsing the rows, they make room for the posters.
@@ -565,6 +627,7 @@ fun CatalogRow(
                         val onCardClick = {
                             when {
                                 onClick != null -> onClick(item)
+                                b.sportsOnly -> model.openSportsItem(item.meta)
                                 item.videoId != null -> model.resume(item)
                                 else -> model.openDetail(item.meta)
                             }
@@ -585,13 +648,18 @@ fun CatalogRow(
                         val shownItem = if (plainRow && item.progress == null) {
                             model.progressByMeta[item.meta.id]?.let { item.copy(progress = it) } ?: item
                         } else item
+                        val sportsCardFooter = if (b.sportsOnly) {
+                            val d = com.maxim.marquee.data.SportsFormat.format(item.meta, Store.sportsTimeZone)
+                            d.title to (d.timeLabel ?: d.badges.joinToString(" · ").takeIf { it.isNotBlank() })
+                        } else null
                         PosterCard(
                             item = shownItem,
                             width = CARD_W,
                             ribbon = if (plainRow) model.ribbonFor(item.meta) else null,
-                            topRank = model.top10[item.meta.id],
-                            expandable = expandCards,
-                            showRating = false, // (no IMDb badge on posters: rating is on the billboard)
+                            topRank = model.top10[item.meta.id]?.takeIf { it <= 3 },
+                            expandable = expandCards && !b.sportsOnly,
+                            showRating = false,
+                            sportsFooter = sportsCardFooter,
                             shape = rowShape,
                             onImageAspect = if (declared == null && detected == null && i < 3) {
                                 { a -> detected = CardShape.forAspect(a) }
@@ -649,39 +717,53 @@ private fun SeeAllTile(shape: CardShape, fr: FocusRequester, onFocus: () -> Unit
  * catalog has them.
  */
 @Composable
-private fun SportsQuickBar(model: AppModel) {
+private fun SportsQuickBar(
+    model: AppModel,
+    leagues: List<String>,
+    selectedLeague: String?,
+    onSelectLeague: (String?) -> Unit,
+) {
     @Suppress("UNUSED_VARIABLE") val tick = model.sportsVersion
     val last = model.lastLiveGame()
-    val updated = model.sportsUpdatedAt.takeIf { it > 0L }?.let { ts ->
-        val mins = ((System.currentTimeMillis() - ts) / 60_000L).coerceAtLeast(0L)
-        if (mins == 0L) "Updated just now" else "Updated ${mins}m ago"
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(start = 14.dp, bottom = 14.dp, end = 34.dp),
+    val pinCount = Store.pinnedTeams.size
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(start = 48.dp, end = 34.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        FilterChipPill(
-            label = if (model.sportsRefreshing) "Refreshing…" else "↻ Refresh games",
-            selected = false,
-            onClick = { model.refreshSports(force = true) },
-        )
-        if (last != null) {
+        item(key = "sp-refresh") {
             FilterChipPill(
-                label = "▶ Last: ${last.meta.name.take(26)}",
-                selected = true,
-                onClick = { model.resumeLastLiveGame() },
+                label = if (model.sportsRefreshing) "Refreshing…" else "↻ Refresh",
+                selected = false,
+                onClick = { model.refreshSports(force = true) },
             )
         }
-        val pins = Store.pinnedTeams
-        if (pins.isNotEmpty()) {
-            Text(
-                "★ Pinned: ${pins.take(4).joinToString(", ")}",
-                color = Color(0xFFFFD54F), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        item(key = "sp-teams") {
+            FilterChipPill(
+                label = if (pinCount > 0) "★ Teams ($pinCount)" else "★ Pin Teams",
+                selected = pinCount > 0,
+                onClick = { model.openPinnedTeams() },
             )
         }
-        Spacer(Modifier.weight(1f))
-        if (updated != null) Text(updated, color = Color(0xFF8A8A8A), fontSize = 12.sp)
+        if (last != null) {
+            item(key = "sp-last") {
+                val cleanLast = com.maxim.marquee.data.SportsFormat.cleanTitle(last.meta.name).first
+                FilterChipPill(
+                    label = "▶ ${cleanLast.take(22)}",
+                    selected = false,
+                    onClick = { model.resumeLastLiveGame() },
+                )
+            }
+        }
+        if (leagues.size > 1) {
+            item(key = "sp-all") {
+                FilterChipPill("All", selectedLeague == null) { onSelectLeague(null) }
+            }
+            items(leagues.size, key = { i -> "lg|${leagues[i]}" }) { i ->
+                val lg = leagues[i]
+                FilterChipPill(lg, selectedLeague == lg) { onSelectLeague(if (selectedLeague == lg) null else lg) }
+            }
+        }
     }
 }
 

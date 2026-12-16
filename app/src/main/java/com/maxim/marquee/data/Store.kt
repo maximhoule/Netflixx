@@ -291,6 +291,16 @@ object Store {
         get() = bool("spoilerFreeSports", false)
         set(v) = setBool("spoilerFreeSports", v)
 
+    /** Sports game time zone display: "auto" (TV local), "atlantic", "eastern", "central", "mountain", "pacific", "newfoundland", "original". */
+    var sportsTimeZone: String
+        get() = string("sportsTimeZone") ?: "auto"
+        set(v) = setString("sportsTimeZone", v)
+
+    /** Clicking a live sports card plays immediately instead of opening Details first (Hold OK still opens menu). */
+    var sportsDirectPlay: Boolean
+        get() = bool("sportsDirectPlay", true)
+        set(v) = setBool("sportsDirectPlay", v)
+
     /** Favourite teams or leagues whose games float to the front of sports rows. */
     var pinnedTeams: List<String>
         get() = safe { org.json.JSONArray(string("pinnedTeams") ?: "[]").strings().map { it.trim() }.filter { it.isNotEmpty() } } ?: emptyList()
@@ -340,6 +350,8 @@ object Store {
         o.put("expandCards", expandCards)
         o.put("showRecaps", showRecaps)
         o.put("spoilerFreeSports", spoilerFreeSports)
+        o.put("sportsTimeZone", sportsTimeZone)
+        o.put("sportsDirectPlay", sportsDirectPlay)
         o.put("embyRows", embyRows)
         o.put("hiddenRows", org.json.JSONArray(hiddenRows.toList()))
         o.put("pinnedRows", org.json.JSONArray(pinnedRows))
@@ -377,6 +389,8 @@ object Store {
         if (o.has("expandCards")) expandCards = o.optBoolean("expandCards", expandCards)
         if (o.has("showRecaps")) showRecaps = o.optBoolean("showRecaps", showRecaps)
         if (o.has("spoilerFreeSports")) spoilerFreeSports = o.optBoolean("spoilerFreeSports", spoilerFreeSports)
+        if (o.has("sportsTimeZone")) sportsTimeZone = o.optString("sportsTimeZone", sportsTimeZone)
+        if (o.has("sportsDirectPlay")) sportsDirectPlay = o.optBoolean("sportsDirectPlay", sportsDirectPlay)
         if (o.has("embyRows")) embyRows = o.optInt("embyRows", embyRows)
         o.optJSONArray("hiddenRows")?.let { hiddenRows = it.strings().toSet() }
         o.optJSONArray("pinnedRows")?.let { pinnedRows = it.strings() }

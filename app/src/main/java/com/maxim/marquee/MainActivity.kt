@@ -267,6 +267,7 @@ fun AppRoot(model: AppModel, exit: () -> Unit) {
                         is Screen.TraktActivate -> com.maxim.marquee.ui.TraktActivateScreen(model)
                         is Screen.Trailer -> com.maxim.marquee.ui.TrailerScreen(model, top)
                         is Screen.Person -> com.maxim.marquee.ui.PersonScreen(model, top)
+                        is Screen.PinnedTeams -> com.maxim.marquee.ui.PinnedTeamsScreen(model)
                         is Screen.Problem -> ProblemScreen(model, top)
                         is Screen.SeeAll -> com.maxim.marquee.ui.SeeAllScreen(model, top)
                     }

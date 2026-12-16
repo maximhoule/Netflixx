@@ -7,7 +7,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
 import java.util.Locale
 
 /**
@@ -206,18 +205,18 @@ object SportsFormat {
     }
 
     private val DATE_TIME_DMY = Regex(
-        """(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{4})\s*(?:[·•,@|-]\s*|\s+)(\d{1,2}):(\d{2})\s*(AM|PM)?(?:\s*(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|AT|AST|ADT|UTC|GMT|UK|BST))?""",
+        """\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{4})\s*(?:[·•,@|-]\s*|\s+)(\d{1,2}):(\d{2})\s*(AM|PM)?(?:\s*(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|AT|AST|ADT|UTC|GMT|UK|BST))?\b""",
         RegexOption.IGNORE_CASE,
     )
     private val DATE_TIME_MDY = Regex(
-        """(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:,?\s*(\d{4}))?\s*(?:[·•,@|-]\s*|\s+)(\d{1,2}):(\d{2})\s*(AM|PM)?(?:\s*(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|AT|AST|ADT|UTC|GMT|UK|BST))?""",
+        """\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:,?\s*(\d{4}))?\s*(?:[·•,@|-]\s*|\s+)(\d{1,2}):(\d{2})\s*(AM|PM)?(?:\s*(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|AT|AST|ADT|UTC|GMT|UK|BST))?\b""",
         RegexOption.IGNORE_CASE,
     )
     private val TIME_ONLY = Regex(
-        """(\d{1,2}):(\d{2})\s*(AM|PM)(?:\s*(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|AT|AST|ADT|UTC|GMT|UK|BST))?""",
+        """\b(\d{1,2}):(\d{2})\s*(AM|PM)(?:\s*(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|AT|AST|ADT|UTC|GMT|UK|BST))?\b""",
         RegexOption.IGNORE_CASE,
     )
-    private val ISO_INSTANT = Regex("""(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?(?:\.\d+)?Z""")
+    private val ISO_INSTANT = Regex("""\b(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?(?:\.\d+)?Z\b""")
 
     private val OUT_DATE_TIME = DateTimeFormatter.ofPattern("d MMM yyyy · h:mm a", Locale.US)
     private val OUT_TIME = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
@@ -295,7 +294,7 @@ object SportsFormat {
     fun extractTimeString(meta: MetaItem, targetZonePref: String = "auto"): String? {
         val blob = listOfNotNull(meta.releaseInfo, meta.description, meta.name).joinToString(" · ")
         val converted = convertTimesInText(blob, targetZonePref)
-        return Regex("""\d{1,2}:\d{2}\s*(?:AM|PM)(?:\s+[A-Z]{2,4})?""", RegexOption.IGNORE_CASE)
+        return Regex("""\b\d{1,2}:\d{2}\s*(?:AM|PM)(?:\s+[A-Z]{2,4})?\b""", RegexOption.IGNORE_CASE)
             .find(converted)?.value
     }
 
@@ -314,8 +313,7 @@ object SportsFormat {
         val relNorm = relConverted?.lowercase(Locale.US)
 
         val cleanedDesc = rawDesc
-            ?.split('
-', '·', '•', '|')
+            ?.split('\n', '·', '•', '|')
             ?.map { it.trim() }
             ?.filter { seg ->
                 if (seg.isBlank()) return@filter false

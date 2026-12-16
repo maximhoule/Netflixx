@@ -60,16 +60,18 @@ fun CalendarScreen(model: AppModel) {
     val days = model.calendar
     val today = remember { model.calendarToday() }
     @Suppress("UNUSED_VARIABLE") val sportsTick = model.sportsVersion
-    val liveSports = remember(sportsTick) { model.sportsGames().take(18) }
+    val liveSports = remember(sportsTick) {
+        model.sportsGames().filter { (_, _, c) -> com.maxim.marquee.data.SportsFormat.isScheduledGame(c.meta) }.take(18)
+    }
     val listState = remember { LazyListState() }
-    // Every card's focus handle, "day#index", so a row can be entered at its first card.
     val requesters = remember { HashMap<String, FocusRequester>() }
     val startIndex = days?.indexOfFirst { it.day >= today }?.takeIf { it >= 0 } ?: days?.lastIndex?.coerceAtLeast(0) ?: 0
 
     var focusTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(days != null, model.contentFocusTick) {
-        if (days.isNullOrEmpty()) return@LaunchedEffect
-        listState.scrollToItem(startIndex)
+    LaunchedEffect(days != null, liveSports.isNotEmpty(), model.contentFocusTick) {
+        if (days.isNullOrEmpty() && liveSports.isEmpty()) return@LaunchedEffect
+        val targetRow = if (liveSports.isNotEmpty()) 0 else startIndex
+        listState.scrollToItem(targetRow)
         if (model.contentFocusTick > model.handledTick) {
             model.handledTick = model.contentFocusTick
             focusTick++
@@ -115,12 +117,14 @@ fun CalendarScreen(model: AppModel) {
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 itemsIndexed(liveSports, key = { i, (_, _, c) -> "sp|$i|${c.meta.id}" }) { _, (_, _, card) ->
+                                    val disp = com.maxim.marquee.data.SportsFormat.format(card.meta, com.maxim.marquee.data.Store.sportsTimeZone)
                                     PosterCard(
                                         item = card,
                                         width = CARD_W,
                                         shape = CardShape.LANDSCAPE,
                                         expandable = false,
-                                        onClick = { model.openDetail(card.meta) },
+                                        sportsFooter = disp.title to disp.timeLabel,
+                                        onClick = { model.openSportsItem(card.meta) },
                                     )
                                 }
                             }
@@ -195,8 +199,20 @@ private fun CalendarCard(e: AppModel.CalEntry, upcoming: Boolean, fr: FocusReque
                 .background(if (f) Color(0xFF2A2A2A) else Color(0xFF161616)),
         ) {
             Box(Modifier.fillMaxWidth().height(CAL_W * 9f / 16f).clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)).background(C.Surface)) {
-                val img = e.ep.thumbnail ?: e.meta.backdropUrl ?: e.meta.poster
-                if (img != null) AsyncImage(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                val candidates = remember(e.ep.id, e.ep.thumbnail, e.meta.backdropUrl, e.meta.poster) {
+                    listOfNotNull(e.ep.thumbnail, e.meta.backdropUrl, e.meta.poster).distinct()
+                }
+                var imgIdx by remember(candidates) { mutableIntStateOf(0) }
+                val img = candidates.getOrNull(imgIdx)
+                if (img != null) {
+                    AsyncImage(
+                        model = img,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        onError = { if (imgIdx + 1 < candidates.size) imgIdx++ },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 Box(
                     Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xD9000000))),
                 )

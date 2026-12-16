@@ -231,14 +231,29 @@ fun SettingsScreen(model: AppModel) {
             SettingRow("Sports recaps & highlights", if (Store.showRecaps) "Shown" else "Hidden", "Replays of past games in your sports rows") {
                 model.setShowRecaps(!Store.showRecaps); version++
             }
+            val tzOpts = com.maxim.marquee.data.SportsFormat.timeZoneOptions
+            val tzLabel = tzOpts.firstOrNull { it.first == Store.sportsTimeZone }?.second ?: "TV Local (Auto)"
+            SettingRow(
+                "Sports game time zone", tzLabel,
+                "Converts Eastern Time game schedules to Atlantic or your TV's local clock",
+            ) {
+                val i = tzOpts.indexOfFirst { it.first == Store.sportsTimeZone }.coerceAtLeast(0)
+                Store.sportsTimeZone = tzOpts[(i + 1) % tzOpts.size].first
+                model.resortSportsRows()
+                version++
+            }
+            SettingRow(
+                "Sports card click", if (Store.sportsDirectPlay) "Play immediately" else "Open details",
+                "Play starts live games in one click (Hold OK always opens Details, Sources & Pin Team)",
+            ) { Store.sportsDirectPlay = !Store.sportsDirectPlay; version++ }
             SettingRow("Spoiler-free sports replays", onOff(Store.spoilerFreeSports), "Hides total duration and end time so overtime isn't spoiled") {
                 Store.spoilerFreeSports = !Store.spoilerFreeSports; version++
             }
             SettingRow(
                 "Pinned sports teams",
                 Store.pinnedTeams.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "None",
-                "Edit from Phone Companion or hold OK on any sports game to pin",
-            ) { model.stack.add(com.maxim.marquee.Screen.PhoneSetup) }
+                "Select individual teams (e.g. Montreal Canadiens) to float to the front of Sports",
+            ) { model.openPinnedTeams() }
             val hiddenCount = Store.hiddenRows.size
             if (hiddenCount > 0) {
                 SettingRow("Hidden rows", "$hiddenCount hidden", "Select to show them all again") { model.showHiddenRows(); version++ }

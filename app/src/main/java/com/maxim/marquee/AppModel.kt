@@ -93,6 +93,8 @@ sealed class Screen {
     }
     /** Cast or director filmography page (TMDB when configured, else addon search). */
     data class Person(val name: String) : Screen()
+    /** In-app sports team pinning screen (NHL, PWHL, NBA, NFL, MLB…). */
+    data object PinnedTeams : Screen()
     /** A friendly explanation when something goes wrong, with ways forward. */
     data class Problem(val kind: Kind, val message: String? = null, val req: PlayReq? = null) : Screen() {
         enum class Kind { OFFLINE, NO_SOURCES, SERVICE, PLAYBACK }
@@ -570,12 +572,7 @@ class AppModel(private val activity: MainActivity) {
 
     // ---------------- browse rows ----------------
 
-    private fun rowTitle(c: Catalog): String {
-        val n = c.name.trim()
-        val lower = n.lowercase()
-        if (lower.contains("movie") || lower.contains("series") || lower.contains("show") || lower.contains("film")) return n
-        return "$n ${typeLabel(c.type)}"
-    }
+    private fun rowTitle(c: Catalog): String = com.maxim.marquee.data.SportsFormat.cleanRowTitle(c)
 
     private fun rebuildRows(force: Boolean = false) {
         val sig = Repo.signature + "|" + embyLibraries.joinToString(",") { it.id } + "|" + Store.embyRows
@@ -853,15 +850,20 @@ class AppModel(private val activity: MainActivity) {
 
     fun onCardFocus(b: BrowseState, key: String, item: CardItem) {
         b.lastFocusKey = key
-        // Moving on: the trailer stops at once, so it doesn't play (and cost frames) during the scroll.
-        if (b.hero?.meta?.id != item.meta.id) stopTrailer()
+        // Only touch the trailer player if it's actually playing (avoids unnecessary work while zipping past cards).
+        if (trailerIfReady?.playing == true && b.hero?.meta?.id != item.meta.id) stopTrailer()
         heroDebounce?.cancel()
+        val held = com.maxim.marquee.ui.Nav.keyHeld
         heroDebounce = scope.launch {
-            delay(140)
+            // While holding a D-pad key, wait until movement pauses so Hero & network don't thrash every frame.
+            delay(if (held) 230L else 75L)
+            if (com.maxim.marquee.ui.Nav.keyHeld) {
+                while (com.maxim.marquee.ui.Nav.keyHeld) delay(50L)
+                delay(45L)
+            }
             setHero(b, item)
-            delay(250)
+            delay(260)
             prefetchAround(b, key)
-            // Resting on a Continue Watching tile: get its sources ready.
             val vid = item.videoId
             if (vid != null && !(item.meta.type == "series" && vid == item.meta.id)) {
                 delay(450)
@@ -943,13 +945,21 @@ class AppModel(private val activity: MainActivity) {
     }
 
     private fun applyPinnedTeams(items: List<MetaItem>): List<CardItem> {
-        val pins = Store.pinnedTeams.map { it.lowercase() }
+        val pins = Store.pinnedTeams
         if (pins.isEmpty()) return items.map { CardItem(it) }
         val (matched, rest) = items.partition { m ->
-            val hay = "${m.name} ${m.description ?: ""}".lowercase()
-            pins.any { hay.contains(it) }
+            pins.any { p -> com.maxim.marquee.data.SportsFormat.matchesPinnedTeam(m, p) }
         }
         return matched.map { CardItem(it, badge = "★ PINNED") } + rest.map { CardItem(it) }
+    }
+
+    /** Re-applies pinned teams and time-zone display across loaded Sports rows. */
+    fun resortSportsRows() {
+        val sb = browse.getValue(Tab.SPORTS)
+        sb.rows.forEach { r ->
+            sb.rowItems[r.key]?.let { list -> sb.rowItems[r.key] = applyPinnedTeams(list.map { it.meta }) }
+        }
+        sportsVersion++
     }
 
     fun sportsGames(): List<Triple<String, String, CardItem>> {
@@ -979,8 +989,8 @@ class AppModel(private val activity: MainActivity) {
         play(PlayReq(g.meta.type, g.meta.id, g.videoId ?: g.meta.id, g.meta.name, g.meta.poster, g.meta.backdropUrl, null))
     }
 
-    fun togglePinnedTeam(rawName: String) {
-        val keyword = rawName.substringBefore(" vs ").substringBefore(" @ ").substringBefore(" - ").trim().take(28)
+    fun togglePinnedTeam(teamName: String) {
+        val keyword = teamName.trim().take(40)
         if (keyword.isBlank()) return
         val cur = Store.pinnedTeams.toMutableList()
         val idx = cur.indexOfFirst { it.equals(keyword, ignoreCase = true) }
@@ -993,16 +1003,23 @@ class AppModel(private val activity: MainActivity) {
             Store.pinnedTeams = cur
             toast("Pinned \"$keyword\" to front of Sports")
         }
-        val sb = browse.getValue(Tab.SPORTS)
-        sb.rows.forEach { r ->
-            sb.rowItems[r.key]?.let { list -> sb.rowItems[r.key] = applyPinnedTeams(list.map { it.meta }) }
-        }
-        sportsVersion++
+        resortSportsRows()
     }
 
-    fun isTeamPinned(rawName: String): Boolean {
-        val hay = rawName.lowercase()
-        return Store.pinnedTeams.any { hay.contains(it.lowercase()) }
+    fun isTeamPinned(teamName: String): Boolean =
+        Store.pinnedTeams.any { it.equals(teamName.trim(), ignoreCase = true) }
+
+    fun openPinnedTeams() {
+        stack.add(Screen.PinnedTeams)
+    }
+
+    /** Plays a live sports card directly (when sportsDirectPlay is enabled). */
+    fun openSportsItem(meta: MetaItem) {
+        if (Store.sportsDirectPlay) {
+            play(PlayReq(meta.type, meta.id, meta.defaultVideoId ?: meta.id, meta.name, meta.poster, meta.backdropUrl, null))
+        } else {
+            openDetail(meta)
+        }
     }
 
     fun openPerson(name: String) {

@@ -98,6 +98,7 @@ fun MyListScreen(model: AppModel) {
         }
         if (sortAlpha) filtered.sortedBy { it.name.lowercase() } else filtered.sortedByDescending { it.mtime }
     }
+    var focusedMeta by remember { mutableStateOf<MetaItem?>(null) }
     val firstFr = remember { FocusRequester() }
     LaunchedEffect(model.contentFocusTick, items.isNotEmpty()) {
         if (model.contentFocusTick > model.handledTick && items.isNotEmpty()) {
@@ -106,47 +107,71 @@ fun MyListScreen(model: AppModel) {
             tryRequestFocus(firstFr)
         }
     }
-    Column(Modifier.fillMaxSize().padding(start = RAIL + 24.dp, top = 30.dp, end = 24.dp)) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text("My List", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(12.dp))
-            Text("${items.size} titles", color = Color(0xFF8A8A8A), fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp))
+    Box(Modifier.fillMaxSize()) {
+        val bgUrl = focusedMeta?.backdropUrl ?: items.firstOrNull()?.let { MetaItem(id = it.id, type = it.type, name = it.name, poster = it.poster).backdropUrl }
+        if (bgUrl != null) {
+            Backdrop(bgUrl, Modifier.fillMaxSize(), wide = true, dim = 0.62f)
         }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChipPill("All", typeFilter == 0) { typeFilter = 0 }
-            FilterChipPill("Movies", typeFilter == 1) { typeFilter = 1 }
-            FilterChipPill("Series", typeFilter == 2) { typeFilter = 2 }
-            if (com.maxim.marquee.data.Emby.connected) FilterChipPill("On Server", typeFilter == 3) { typeFilter = 3 }
-            FilterChipPill(if (sortAlpha) "Sort: A–Z" else "Sort: Recent", sortAlpha) { sortAlpha = !sortAlpha }
-        }
-        Spacer(Modifier.height(12.dp))
-        if (items.isEmpty()) {
-            Centered("Your list is empty", "Titles you add to your Stremio library show up here")
-        } else {
-            LazyVerticalGrid(
-                state = model.myListGrid,
-                columns = GridCells.Adaptive(CARD_W),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                contentPadding = PaddingValues(8.dp, 8.dp, 8.dp, 80.dp),
-            ) {
-                itemsIndexed(items, key = { _, e -> e.id }) { i, e ->
-                    val meta = MetaItem(id = e.id, type = e.type, name = e.name, poster = e.poster, posterShape = e.posterShape)
-                    val fr = if (i == 0) firstFr else remember { FocusRequester() }
-                    LaunchedEffect(Unit) {
-                        if (i == model.myListFocus) {
-                            withFrameNanos { }
-                            tryRequestFocus(fr)
-                            model.myListFocus = -1
-                        }
-                    }
-                    PosterCard(
-                        item = CardItem(meta),
-                        width = CARD_W,
-                        focusRequester = fr,
-                        onClick = { model.myListFocus = i; model.openDetail(meta) },
+        Column(Modifier.fillMaxSize().padding(start = RAIL + 24.dp, top = 26.dp, end = 24.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
+                Text("My List", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(12.dp))
+                Text("${items.size} titles", color = Color(0xFFA0A0A0), fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp))
+                focusedMeta?.let { fm ->
+                    Spacer(Modifier.width(20.dp))
+                    val cached = Repo.cachedMeta(fm.type, fm.id)
+                    val summary = listOfNotNull(
+                        fm.name,
+                        cached?.releaseInfo,
+                        cached?.imdbRating?.let { "★ $it" },
+                    ).joinToString("  ·  ")
+                    Text(
+                        summary,
+                        color = Color(0xFFDADADA), fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 4.dp),
                     )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChipPill("All", typeFilter == 0) { typeFilter = 0 }
+                FilterChipPill("Movies", typeFilter == 1) { typeFilter = 1 }
+                FilterChipPill("Series", typeFilter == 2) { typeFilter = 2 }
+                if (com.maxim.marquee.data.Emby.connected) FilterChipPill("On Server", typeFilter == 3) { typeFilter = 3 }
+                FilterChipPill(if (sortAlpha) "Sort: A–Z" else "Sort: Recent", sortAlpha) { sortAlpha = !sortAlpha }
+            }
+            Spacer(Modifier.height(12.dp))
+            if (items.isEmpty()) {
+                Centered("Your list is empty", "Titles you add to your Stremio library show up here")
+            } else {
+                LazyVerticalGrid(
+                    state = model.myListGrid,
+                    columns = GridCells.Adaptive(CARD_W),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(8.dp, 8.dp, 8.dp, 80.dp),
+                ) {
+                    itemsIndexed(items, key = { _, e -> e.id }) { i, e ->
+                        val meta = MetaItem(id = e.id, type = e.type, name = e.name, poster = e.poster, posterShape = e.posterShape)
+                        val fr = if (i == 0) firstFr else remember { FocusRequester() }
+                        LaunchedEffect(Unit) {
+                            if (i == model.myListFocus) {
+                                withFrameNanos { }
+                                tryRequestFocus(fr)
+                                model.myListFocus = -1
+                            }
+                        }
+                        val prog = model.progressByMeta[e.id]
+                        PosterCard(
+                            item = CardItem(meta, progress = prog),
+                            width = CARD_W,
+                            ribbon = model.ribbonFor(meta),
+                            focusRequester = fr,
+                            onFocus = { focusedMeta = meta },
+                            onClick = { model.myListFocus = i; model.openDetail(meta) },
+                        )
+                    }
                 }
             }
         }

@@ -150,16 +150,33 @@ fun DetailScreen(model: AppModel, s: Screen.Detail) {
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalWatchMenu provides { ep, back -> watchMenu = ep to back }) {
     Box(Modifier.fillMaxSize().background(shade)) {
-        Backdrop(meta.backdropUrl ?: s.preview.backdropUrl, Modifier.fillMaxSize(), wide = true, dim = 0.4f, shade = shade)
         val extras = rememberExtras(meta)
+        Backdrop(extras?.backdrop ?: meta.backdropUrl ?: s.preview.backdropUrl, Modifier.fillMaxSize(), wide = true, dim = 0.42f, shade = shade)
+        val isVod = meta.type == "movie" || meta.type == "series"
+        val sportDisp = remember(meta.id, meta.name, meta.releaseInfo, meta.description, com.maxim.marquee.data.Store.sportsTimeZone) {
+            if (!isVod) com.maxim.marquee.data.SportsFormat.format(meta, com.maxim.marquee.data.Store.sportsTimeZone) else null
+        }
         Column(
-            Modifier.fillMaxHeight().width(if (shownSide != null) 540.dp else 720.dp)
+            Modifier.fillMaxHeight().width(if (shownSide != null || isVod) 540.dp else 720.dp)
                 .padding(start = 64.dp, top = 40.dp, bottom = 22.dp),
         ) {
-            // Logo, one line of facts, what Play will give you, the story, then who's in it.
-            TitleArt(meta, big = false, extraLogo = extras?.logo)
-            Spacer(Modifier.height(14.dp))
-            FactsRow(meta, extras?.certification)
+            if (sportDisp != null) {
+                Text(sportDisp.title, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sportDisp.badges.forEach { tag ->
+                        Text(
+                            tag, color = Color(0xFFDDDDDD), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.border(1.dp, Color(0xFF9A9A9A), RoundedCornerShape(3.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                    sportDisp.timeLabel?.let { Text(it, color = Color(0xFFE0E0E0), fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            } else {
+                TitleArt(meta, big = false, extraLogo = extras?.logo)
+                Spacer(Modifier.height(14.dp))
+                FactsRow(meta, extras?.certification)
+            }
             val pick by androidx.compose.runtime.produceState<com.maxim.marquee.data.StreamItem?>(null, req.videoId) {
                 kotlinx.coroutines.delay(600)
                 value = model.likelySource(req)
@@ -175,7 +192,7 @@ fun DetailScreen(model: AppModel, s: Screen.Detail) {
                     }
                 }
             }
-            meta.description?.let {
+            (sportDisp?.description ?: meta.description)?.let {
                 Spacer(Modifier.height(14.dp))
                 Text(
                     it, color = Color(0xFFE6E6E6), fontSize = 15.sp, lineHeight = 22.sp,
@@ -378,11 +395,30 @@ private fun BoxScope.SidePanel(
                     SmallTab(label, sd == side) { onSide(sd) }
                 }
             }
+        } else {
+            val header = when (side) {
+                Side.EPISODES -> "Episodes"
+                Side.COLLECTION -> collection?.name ?: "Collection"
+                Side.MORE -> "More Like This"
+            }
+            Text(
+                header,
+                color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 10.dp),
+            )
         }
-        when (side) {
-            Side.EPISODES -> EpisodesPanel(model, meta, episodes, seasons, target, tick, entry)
-            Side.COLLECTION -> PosterGrid(model, collection?.items.orEmpty(), entry)
-            Side.MORE -> PosterGrid(model, related, entry)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (side) {
+                Side.EPISODES -> Column(Modifier.fillMaxSize()) { EpisodesPanel(model, meta, episodes, seasons, target, tick, entry) }
+                Side.COLLECTION -> PosterGrid(model, collection?.items.orEmpty(), entry)
+                Side.MORE -> PosterGrid(model, related, entry)
+            }
+            if (side != Side.EPISODES) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(36.dp)
+                        .background(Brush.verticalGradient(0f to Color.Transparent, 1f to panelColor)),
+                )
+            }
         }
     }
 }

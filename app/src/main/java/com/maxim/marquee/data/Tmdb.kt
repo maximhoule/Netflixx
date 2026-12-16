@@ -30,8 +30,8 @@ object Tmdb {
 
     data class Collection(val name: String, val items: List<MetaItem>)
 
-    /** Age rating and logo artwork for a title. */
-    data class Extras(val certification: String?, val logo: String?, val trailers: List<String> = emptyList())
+    /** Age rating, clean backdrop, and logo artwork for a title. */
+    data class Extras(val certification: String?, val logo: String?, val trailers: List<String> = emptyList(), val backdrop: String? = null)
 
     private val extrasCache = android.util.LruCache<String, Extras>(300)
 
@@ -65,7 +65,8 @@ object Tmdb {
         val videos = o.obj("videos")?.arr("results").objects().filter { it.str("site") == "YouTube" }
         val trailers = (videos.filter { it.str("type") == "Trailer" } + videos.filter { it.str("type") == "Teaser" })
             .mapNotNull { it.str("key") }.distinct()
-        return Extras(cert, logo, trailers).also { extrasCache.put(tt, it) }
+        val bg = o.str("backdrop_path")?.let { "https://image.tmdb.org/t/p/w1280$it" }
+        return Extras(cert, logo, trailers, bg).also { extrasCache.put(tt, it) }
     }
 
     private val tvIds = java.util.concurrent.ConcurrentHashMap<String, Long>()

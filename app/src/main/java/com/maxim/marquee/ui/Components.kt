@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -123,7 +124,11 @@ fun Tile(
 ) {
     var focused by remember { mutableStateOf(false) }
     var longFired by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) focusedScale else 1f, tween(110, easing = FastOutSlowInEasing), label = "tileScale")
+    val scale by animateFloatAsState(
+        if (focused) focusedScale else 1f,
+        if (Nav.keyHeld) androidx.compose.animation.core.snap() else tween(80, easing = FastOutSlowInEasing),
+        label = "tileScale",
+    )
     val interaction = remember { MutableInteractionSource() }
     val gate = LocalFocusGate.current
     Box(
@@ -160,7 +165,7 @@ fun Tile(
                     else -> false
                 }
             }
-            .then(if (focused && border) Modifier.focusGlow(shape) else Modifier)
+            .then(if (focused && border && !Nav.keyHeld) Modifier.focusGlow(shape) else Modifier)
             .clip(shape)
             .then(if (focused && border) Modifier.border(3.dp, Color.White, shape) else Modifier)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
@@ -216,6 +221,8 @@ fun PosterCard(
     expandable: Boolean = false,
     /** Show the IMDb score in the corner (catalog rows). */
     showRating: Boolean = false,
+    /** Optional bottom footer (title + converted local time) for sports/live-TV cards. */
+    sportsFooter: Pair<String, String?>? = null,
     onFocusChange: (Boolean) -> Unit = {},
     onClick: () -> Unit,
 ) {
@@ -224,11 +231,11 @@ fun PosterCard(
     val canExpand = expandable && shape == CardShape.POSTER
     var focused by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
-    // Only the focused card runs a timer (not one per card on screen).
+    // Only the focused card runs a timer, and never while rapidly holding a direction key.
     if (canExpand && focused) {
         LaunchedEffect(Unit) {
-            kotlinx.coroutines.delay(900)
-            expanded = true
+            kotlinx.coroutines.delay(950)
+            if (!Nav.keyHeld) expanded = true
         }
     }
     // Opens smoothly, closes instantly: a row sliding back while the screen scrolls looks sluggish.
@@ -262,8 +269,19 @@ fun PosterCard(
             )
         }
         if (item.meta.poster != null) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val d = ctx.resources.displayMetrics.density
+            val wPx = (baseW.value * d).toInt().coerceAtLeast(1)
+            val hPx = (h.value * d).toInt().coerceAtLeast(1)
+            val req = remember(item.meta.poster, wPx, hPx) {
+                coil.request.ImageRequest.Builder(ctx)
+                    .data(item.meta.poster)
+                    .size(wPx, hPx)
+                    .precision(coil.size.Precision.INEXACT)
+                    .build()
+            }
             AsyncImage(
-                model = item.meta.poster,
+                model = req,
                 contentDescription = item.meta.name,
                 contentScale = ContentScale.Crop,
                 onSuccess = { st ->
@@ -273,6 +291,28 @@ fun PosterCard(
                 onError = { imageFailed = true },
                 modifier = Modifier.width(baseW).fillMaxHeight(),
             )
+        }
+        if (sportsFooter != null && !open) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.35f to Color(0xB8000000), 1f to Color(0xEB000000)))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Column {
+                    Text(
+                        sportsFooter.first,
+                        color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    sportsFooter.second?.takeIf { it.isNotBlank() }?.let { tm ->
+                        Text(
+                            tm,
+                            color = Color(0xFFD0D0D0), fontSize = 10.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
         if (canExpand && (open || w > baseW + 1.dp)) {
             ExpandedPreview(item, Modifier.fillMaxSize().graphicsLayer { alpha = ((w - baseW) / (h * 16f / 9f - baseW)).coerceIn(0f, 1f) })
@@ -317,29 +357,31 @@ private fun ExpandedPreview(item: CardItem, modifier: Modifier) {
         if (bg != null) {
             AsyncImage(bg, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color(0xE6000000))))
+        // Strong bottom scrim keeps text legible even over bright scenes, without duplicating the Hero synopsis.
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(0.15f to Color.Transparent, 0.58f to Color(0xB8000000), 1f to Color(0xF2000000)),
+            ),
+        )
         Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 12.dp, vertical = 10.dp)) {
-            TitleArt(m, small = true)
-            Spacer(Modifier.height(6.dp))
+            Text(
+                m.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
             val facts = listOfNotNull(
                 m.imdbRating?.let { "★ $it" },
                 m.releaseInfo,
                 if (m.isSeries && m.seasonCount > 0) seasonsLabel(m.seasonCount) else formatRuntime(m.runtime),
                 m.genres.firstOrNull(),
             )
-            Text(facts.joinToString("  ·  "), color = Color(0xFFE6E6E6), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            item.badge?.let { Text(it, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
-            // One line of what it's about.
-            m.description?.takeIf { it.isNotBlank() && item.badge == null }?.let {
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    it, color = Color(0xFFBDBDBD), fontSize = 11.sp, lineHeight = 14.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.92f),
-                )
+            if (facts.isNotEmpty()) {
+                Text(facts.joinToString("  ·  "), color = Color(0xFFE0E0E0), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            item.badge?.let { Text(it, color = Color(0xFFFFD54F), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
             item.progress?.let {
                 Spacer(Modifier.height(6.dp))
-                ProgressLine(it, Modifier.fillMaxWidth(0.6f))
+                ProgressLine(it, Modifier.fillMaxWidth(0.65f))
             }
         }
     }
@@ -348,12 +390,12 @@ private fun ExpandedPreview(item: CardItem, modifier: Modifier) {
 /** Netflix's little red "TOP 10" square. */
 @Composable
 fun TopBadge(modifier: Modifier = Modifier) {
-    Column(
-        modifier.background(C.Red, RoundedCornerShape(bottomStart = 4.dp)).padding(horizontal = 4.dp, vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Row(
+        modifier.padding(5.dp).background(Color(0xD9121212), RoundedCornerShape(4.dp))
+            .border(1.dp, C.Red, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("TOP", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Bold, lineHeight = 8.sp)
-        Text("10", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, lineHeight = 12.sp)
+        Text("TOP 10", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Black, letterSpacing = 0.5.sp)
     }
 }
 
@@ -524,11 +566,11 @@ fun Backdrop(url: String?, modifier: Modifier = Modifier, wide: Boolean = false,
                     val w = size.width
                     val h = size.height
                     val left = Brush.horizontalGradient(
-                        0f to shade.copy(alpha = 0.88f), 0.54f to shade.copy(alpha = 0.55f), 1f to Color.Transparent,
-                        startX = 0f, endX = w * 0.7f,
+                        0f to shade.copy(alpha = 0.95f), 0.48f to shade.copy(alpha = 0.68f), 1f to Color.Transparent,
+                        startX = 0f, endX = w * 0.74f,
                     )
-                    val top = Brush.verticalGradient(0f to shade.copy(alpha = 0.55f), 1f to Color.Transparent, startY = 0f, endY = h * 0.16f)
-                    val bottom = Brush.verticalGradient(0f to Color.Transparent, 1f to shade, startY = h * 0.6f, endY = h)
+                    val top = Brush.verticalGradient(0f to shade.copy(alpha = 0.75f), 1f to Color.Transparent, startY = 0f, endY = h * 0.18f)
+                    val bottom = Brush.verticalGradient(0f to Color.Transparent, 1f to shade, startY = h * 0.56f, endY = h)
                     onDrawBehind {
                         if (dim > 0f) drawRect(shade.copy(alpha = dim))
                         drawRect(left, size = androidx.compose.ui.geometry.Size(w * 0.7f, h))
@@ -658,7 +700,7 @@ fun TitleArt(meta: MetaItem, modifier: Modifier = Modifier, big: Boolean = true,
                 }
             },
             colorFilter = if (dark) androidx.compose.ui.graphics.ColorFilter.tint(Color.White) else null,
-            modifier = modifier.height(maxH).width(maxW),
+            modifier = modifier.height(maxH).widthIn(max = maxW),
         )
     } else {
         Text(
@@ -758,8 +800,8 @@ class PivotSpec(private val leadingPx: Float) : BringIntoViewSpec {
     override val scrollAnimationSpec: AnimationSpec<Float>
         get() = if (Nav.keyHeld) HELD else QUICK
 
-    private val QUICK: AnimationSpec<Float> = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 1800f)
-    private val HELD: AnimationSpec<Float> = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 2600f)
+    private val QUICK: AnimationSpec<Float> = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 3800f)
+    private val HELD: AnimationSpec<Float> = tween(36, easing = LinearEasing)
 
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
         offset - leadingPx

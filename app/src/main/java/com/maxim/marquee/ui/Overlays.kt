@@ -113,71 +113,121 @@ fun CardMenuOverlay(model: AppModel) {
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(24.dp),
         ) {
-            Text(meta.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            m.item.badge?.let { Text(it, color = C.Dim, fontSize = 14.sp) }
+            val isSport = m.browse?.sportsOnly == true || com.maxim.marquee.data.Repo.isLiveType(meta.type)
+            val displayTitle = if (isSport) com.maxim.marquee.data.SportsFormat.cleanTitle(meta.name).first else meta.name
+            Text(displayTitle, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            m.item.badge?.let { Text(it, color = C.Dim, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp)) }
             m.item.progress?.takeIf { m.fromContinue && it < 1f }?.let {
                 Spacer(Modifier.height(8.dp))
                 ProgressLine(it, Modifier.fillMaxWidth())
             }
-            Spacer(Modifier.height(18.dp))
-            val options = mutableListOf<Pair<String, () -> Unit>>()
+            Spacer(Modifier.height(14.dp))
+            val titleOpts = mutableListOf<CardMenuOption>()
+            val rowOpts = mutableListOf<CardMenuOption>()
             val series = meta.type == "series"
             val ep = m.item.badge?.substringAfter("· ")?.takeIf { series && it.startsWith("S") }
             if (m.fromContinue && m.item.videoId != null) {
-                // Continue Watching: everything about carrying on, right here.
                 val started = (m.item.progress ?: 0f) > 0.02f
-                options += ((if (started) "Resume" else "Play") + (ep?.let { " $it" } ?: "")) to { model.closeCardMenu(); model.resume(m.item) }
-                if (started) options += "Start over" to { model.closeCardMenu(); model.resume(m.item, startOver = true) }
-                if (series) options += "Next episode" to { model.closeCardMenu(); model.playNextOf(m.item) }
-                options += (if (series) "Episodes & details" else "Details") to { model.closeCardMenu(); model.openDetail(meta) }
-                options += "Choose a source" to { model.closeCardMenu(); model.resume(m.item, chooseSource = true) }
-                options += (if (series) "Mark this episode watched" else "Mark as watched") to {
+                titleOpts += CardMenuOption("▶", (if (started) "Resume" else "Play") + (ep?.let { " $it" } ?: "")) { model.closeCardMenu(); model.resume(m.item) }
+                if (started) titleOpts += CardMenuOption("↺", "Start over") { model.closeCardMenu(); model.resume(m.item, startOver = true) }
+                if (series) titleOpts += CardMenuOption("⏭", "Next episode") { model.closeCardMenu(); model.playNextOf(m.item) }
+                titleOpts += CardMenuOption("ℹ", if (series) "Episodes & details" else "Details") { model.closeCardMenu(); model.openDetail(meta) }
+                titleOpts += CardMenuOption("☰", "Choose a source") { model.closeCardMenu(); model.resume(m.item, chooseSource = true) }
+                titleOpts += CardMenuOption("✓", if (series) "Mark this episode watched" else "Mark as watched") {
                     model.closeCardMenu(); model.markEpisodeWatched(m.item)
                 }
             } else {
-                options += "Details" to { model.closeCardMenu(); model.openDetail(meta) }
-                if (m.item.videoId != null) options += "Resume" to { model.closeCardMenu(); model.resume(m.item) }
+                if (isSport) {
+                    titleOpts += CardMenuOption("▶", "Play now") {
+                        model.closeCardMenu()
+                        model.play(PlayReq(meta.type, meta.id, meta.defaultVideoId ?: meta.id, meta.name, meta.poster, meta.backdropUrl, null))
+                    }
+                    titleOpts += CardMenuOption("☰", "Choose a source") {
+                        model.closeCardMenu()
+                        model.play(PlayReq(meta.type, meta.id, meta.defaultVideoId ?: meta.id, meta.name, meta.poster, meta.backdropUrl, null), chooseSource = true)
+                    }
+                }
+                titleOpts += CardMenuOption("ℹ", "Details") { model.closeCardMenu(); model.openDetail(meta) }
+                if (m.item.videoId != null) titleOpts += CardMenuOption("▶", "Resume") { model.closeCardMenu(); model.resume(m.item) }
             }
-            if (!com.maxim.marquee.data.Emby.isEmby(meta.id)) {
-                options += (if (model.inMyList(meta.id)) "Remove from My List" else "Add to My List") to {
+            if (!isSport && !com.maxim.marquee.data.Emby.isEmby(meta.id)) {
+                val inList = model.inMyList(meta.id)
+                titleOpts += CardMenuOption(if (inList) "−" else "+", if (inList) "Remove from My List" else "Add to My List") {
                     model.toggleMyList(meta); model.closeCardMenu()
                 }
             }
             if (meta.type == "series" || (meta.type == "movie" && !m.fromContinue)) {
-                options += (if (meta.type == "series") "Mark show as watched" else "Mark as watched") to {
+                titleOpts += CardMenuOption("✓", if (meta.type == "series") "Mark show as watched" else "Mark as watched") {
                     model.markWatched(meta); model.closeCardMenu()
                 }
             }
-            if (m.fromContinue) options += "Remove from Continue Watching" to { model.dismissContinue(m.item); model.closeCardMenu() }
-            if (m.browse?.sportsOnly == true || com.maxim.marquee.data.Repo.isLiveType(meta.type)) {
-                val pinnedTeam = model.isTeamPinned(meta.name)
-                options += (if (pinnedTeam) "Unpin this team/league" else "Pin team/league to front") to {
-                    model.closeCardMenu(); model.togglePinnedTeam(meta.name)
+            if (m.fromContinue) titleOpts += CardMenuOption("✕", "Remove from Continue Watching") { model.dismissContinue(m.item); model.closeCardMenu() }
+            if (isSport) {
+                val teams = com.maxim.marquee.data.SportsFormat.extractTeams(meta.name)
+                teams.forEach { team ->
+                    val pinned = model.isTeamPinned(team)
+                    titleOpts += CardMenuOption("★", if (pinned) "Unpin $team" else "Pin $team") {
+                        model.closeCardMenu(); model.togglePinnedTeam(team)
+                    }
                 }
-                options += "Refresh sports now" to { model.closeCardMenu(); model.refreshSports(force = true) }
+                titleOpts += CardMenuOption("★", "Manage pinned teams…") { model.closeCardMenu(); model.openPinnedTeams() }
+                titleOpts += CardMenuOption("↻", "Refresh sports now") { model.closeCardMenu(); model.refreshSports(force = true) }
             }
             m.rowTitle?.takeIf { !m.fromContinue }?.let { title ->
                 val pinnedRow = model.isRowPinned(title)
-                options += (if (pinnedRow) "Unpin \"$title\" row" else "Pin \"$title\" row to top") to {
+                rowOpts += CardMenuOption("★", if (pinnedRow) "Unpin \"$title\"" else "Pin \"$title\" to top") {
                     model.closeCardMenu(); model.togglePinRow(title)
                 }
-                options += "Move \"$title\" row up" to { model.closeCardMenu(); model.moveRow(m.browse, title, -1) }
-                options += "Move \"$title\" row down" to { model.closeCardMenu(); model.moveRow(m.browse, title, 1) }
-                options += "Hide the \"$title\" row" to { model.closeCardMenu(); model.hideRow(title) }
+                rowOpts += CardMenuOption("↑", "Move \"$title\" up") { model.closeCardMenu(); model.moveRow(m.browse, title, -1) }
+                rowOpts += CardMenuOption("↓", "Move \"$title\" down") { model.closeCardMenu(); model.moveRow(m.browse, title, 1) }
+                rowOpts += CardMenuOption("⊘", "Hide \"$title\"") { model.closeCardMenu(); model.hideRow(title) }
             }
-            options.forEachIndexed { i, (label, action) ->
-                Tile(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    focusedScale = 1.02f, border = false,
-                    focusRequester = if (i == 0) firstFr else null,
-                    onClick = action,
-                ) { f ->
-                    Text(
-                        label, color = if (f) Color.Black else Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.fillMaxWidth().background(if (f) Color.White else Color(0x1AFFFFFF)).padding(horizontal = 18.dp, vertical = 11.dp),
-                    )
+
+            titleOpts.forEachIndexed { idx, opt ->
+                CardMenuOptionRow(opt.glyph, opt.label, if (idx == 0) firstFr else null, opt.action)
+            }
+            if (rowOpts.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x26FFFFFF)))
+                Spacer(Modifier.height(8.dp))
+                Text("ROW LAYOUT", color = Color(0xFF8A8A8A), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp))
+                rowOpts.forEachIndexed { idx, opt ->
+                    CardMenuOptionRow(opt.glyph, opt.label, if (titleOpts.isEmpty() && idx == 0) firstFr else null, opt.action)
                 }
             }
+        }
+    }
+}
+
+private data class CardMenuOption(val glyph: String, val label: String, val action: () -> Unit)
+
+@Composable
+private fun CardMenuOptionRow(glyph: String, label: String, fr: FocusRequester?, onClick: () -> Unit) {
+    Tile(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        shape = RoundedCornerShape(8.dp),
+        focusedScale = 1.02f, border = false,
+        focusRequester = fr,
+        onClick = onClick,
+    ) { f ->
+        Row(
+            Modifier.fillMaxWidth()
+                .background(if (f) Color.White else Color(0x18FFFFFF), RoundedCornerShape(8.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                glyph,
+                color = if (f) Color.Black else Color(0xFFBDBDBD),
+                fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.width(24.dp),
+            )
+            Text(
+                label,
+                color = if (f) Color.Black else Color.White,
+                fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

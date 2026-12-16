@@ -44,7 +44,7 @@ class App : Application(), ImageLoaderFactory {
         // Decode at most two pictures at once: on a 4-core TV box this leaves the other cores to
         // the screen (scrolling stays smooth while a new row's posters come in).
         .bitmapFactoryMaxParallelism(2)
-        .allowRgb565(true)
+        .allowRgb565(false)
         .respectCacheHeaders(false)
         .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.2).build() }
         .diskCache { DiskCache.Builder().directory(cacheDir.resolve("images")).maxSizeBytes(300L * 1024 * 1024).build() }

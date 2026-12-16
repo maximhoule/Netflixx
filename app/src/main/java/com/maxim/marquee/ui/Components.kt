@@ -547,8 +547,9 @@ fun Backdrop(url: String?, modifier: Modifier = Modifier, wide: Boolean = false,
     Box(modifier) {
         Crossfade(targetState = shown, animationSpec = tween(if (Nav.keyHeld) 0 else 140), label = "backdrop") { u ->
             if (u != null) {
+                val bgReq = remember(u) { backdropRequest(ctx, u) }
                 AsyncImage(
-                    model = u,
+                    model = bgReq,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
@@ -565,17 +566,36 @@ fun Backdrop(url: String?, modifier: Modifier = Modifier, wide: Boolean = false,
                 Modifier.matchParentSize().drawWithCache {
                     val w = size.width
                     val h = size.height
+                    // Multi-stop eased gradients spanning the full canvas so there are no hard scrim seams.
                     val left = Brush.horizontalGradient(
-                        0f to shade.copy(alpha = 0.95f), 0.48f to shade.copy(alpha = 0.68f), 1f to Color.Transparent,
-                        startX = 0f, endX = w * 0.74f,
+                        0f to shade.copy(alpha = 0.96f),
+                        0.28f to shade.copy(alpha = 0.84f),
+                        0.48f to shade.copy(alpha = 0.52f),
+                        0.66f to shade.copy(alpha = 0.18f),
+                        0.82f to shade.copy(alpha = 0.04f),
+                        1f to Color.Transparent,
+                        startX = 0f, endX = w * 0.85f,
                     )
-                    val top = Brush.verticalGradient(0f to shade.copy(alpha = 0.75f), 1f to Color.Transparent, startY = 0f, endY = h * 0.18f)
-                    val bottom = Brush.verticalGradient(0f to Color.Transparent, 1f to shade, startY = h * 0.56f, endY = h)
+                    val top = Brush.verticalGradient(
+                        0f to shade.copy(alpha = 0.78f),
+                        0.38f to shade.copy(alpha = 0.38f),
+                        0.72f to shade.copy(alpha = 0.10f),
+                        1f to Color.Transparent,
+                        startY = 0f, endY = h * 0.26f,
+                    )
+                    val bottom = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.28f to shade.copy(alpha = 0.14f),
+                        0.55f to shade.copy(alpha = 0.48f),
+                        0.80f to shade.copy(alpha = 0.86f),
+                        1f to shade,
+                        startY = h * 0.48f, endY = h,
+                    )
                     onDrawBehind {
                         if (dim > 0f) drawRect(shade.copy(alpha = dim))
-                        drawRect(left, size = androidx.compose.ui.geometry.Size(w * 0.7f, h))
-                        drawRect(top, size = androidx.compose.ui.geometry.Size(w, h * 0.16f))
-                        drawRect(bottom, topLeft = Offset(0f, h * 0.6f), size = androidx.compose.ui.geometry.Size(w, h * 0.4f))
+                        drawRect(left)
+                        drawRect(top)
+                        drawRect(bottom)
                     }
                 },
             )
@@ -597,7 +617,12 @@ fun Backdrop(url: String?, modifier: Modifier = Modifier, wide: Boolean = false,
 /** Backdrops are decoded once at a size that fits every place they appear (billboard and details). */
 fun backdropRequest(ctx: android.content.Context, url: String): coil.request.ImageRequest {
     val d = ctx.resources.displayMetrics
-    return coil.request.ImageRequest.Builder(ctx).data(url).size((d.widthPixels * 0.8f).toInt(), d.heightPixels).build()
+    return coil.request.ImageRequest.Builder(ctx)
+        .data(url)
+        .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+        .allowRgb565(false)
+        .size((d.widthPixels * 0.8f).toInt(), d.heightPixels)
+        .build()
 }
 
 private suspend fun safeLoad(block: suspend () -> Unit) {

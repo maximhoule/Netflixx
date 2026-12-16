@@ -25,13 +25,13 @@ object SportsFormat {
 
     private val SPORTS_TYPE_WORDS = setOf("sport", "sports", "event", "events", "live", "channel", "channels", "tv")
 
-    /** Removes redundant "Sport" / "Live TV" suffixes on sports rows ("Hockey Sport" -> "Hockey"). */
+    /** Keeps sports/live-TV row titles clean without appending redundant "Sport" / "Live TV" suffixes. */
     fun cleanRowTitle(c: Catalog): String {
         val raw = c.name.trim()
         val lower = raw.lowercase(Locale.US)
         if (Repo.isLiveType(c.type) || lower.contains("sport") || lower.contains("live") || lower.contains("ppv")) {
             return raw
-                .replace(Regex("""\s+(?:sports?|events?)$""", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("""\s+sport$""", RegexOption.IGNORE_CASE), "")
                 .trim()
                 .ifBlank { raw }
         }
@@ -221,6 +221,7 @@ object SportsFormat {
 
     private val OUT_DATE_TIME = DateTimeFormatter.ofPattern("d MMM yyyy · h:mm a", Locale.US)
     private val OUT_TIME = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val OUT_ZONE = DateTimeFormatter.ofPattern("z", Locale.US)
 
     private fun toHour24(h: Int, ampm: String?): Int? {
         if (ampm.isNullOrBlank()) return h.takeIf { it in 0..23 }
@@ -233,7 +234,7 @@ object SportsFormat {
     }
 
     private fun shortZone(zdt: ZonedDateTime): String =
-        zdt.zone.getDisplayName(TextStyle.SHORT, Locale.US)
+        zdt.format(OUT_ZONE)
 
     /** Converts dates & game times inside [text] from Eastern/UTC to [targetZonePref] (default: TV local / Atlantic). */
     fun convertTimesInText(text: String, targetZonePref: String, referenceDate: LocalDate = LocalDate.now()): String {
@@ -274,12 +275,10 @@ object SportsFormat {
             }.getOrDefault(m.value)
         }
 
-        // Convert any standalone "7:00 PM" / "7:00 PM ET" that wasn't already converted with a zone suffix
+        // Convert any standalone "7:00 PM" / "7:00 PM ET" that wasn't already converted to the destination zone
         s = TIME_ONLY.replace(s) { m ->
             val tag = m.groupValues[4].ifBlank { null }
-            // Skip if this token already carries the destination zone abbreviation (from an earlier pass).
-            val dstShort = shortZone(ZonedDateTime.of(referenceDate, LocalTime.NOON, dst))
-            if (tag != null && tag.equals(dstShort, ignoreCase = true)) return@replace m.value
+            if (tag != null && sourceZoneOf(tag) == dst) return@replace m.value
             runCatching {
                 val hr = toHour24(m.groupValues[1].toInt(), m.groupValues[3]) ?: return@replace m.value
                 val min = m.groupValues[2].toInt()

@@ -3,7 +3,6 @@ name: Build APK
 on:
   push:
     branches: [main]
-    # Test tooling changes don't need a new app release.
     paths-ignore:
       - ".github/workflows/emulator.yml"
       - ".github/workflows/perf.yml"
@@ -19,6 +18,23 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
+      - name: Auto-unpack uploaded update zip and clean root
+        run: |
+          ZIP=$(ls marquee-*.zip Netflixx-main-*.zip 2>/dev/null | head -n1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "Unpacking $ZIP and cleaning stray root files..."
+            find . -maxdepth 1 ! -name '.' ! -name '.git' ! -name '.github' ! -name "$ZIP" -exec rm -rf {} +
+            unzip -oq "$ZIP" -x ".github/*"
+            rm -f "$ZIP"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "Unpack $ZIP and clean repo"
+              git push origin HEAD:main || true
+            fi
+          fi
 
       - uses: actions/setup-java@v4
         with:

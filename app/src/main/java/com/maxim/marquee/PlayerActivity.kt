@@ -827,17 +827,22 @@ class PlayerActivity : ComponentActivity(), PlayerHost {
                 // that holds two): only believed when they're really near the end.
                 val creditsAt = seg?.outro?.startMs?.takeIf { it < dur && it >= dur / 2 && dur - it <= maxOf(6 * 60_000L, dur / 5) }
                     ?: (dur - 40_000)
-                if (pos >= creditsAt && !nextDismissed) {
+                if (ui.sleepEndOfEp) {
+                    if (ui.nextCard) {
+                        ui.nextCard = false
+                        ui.countdown = -1
+                    }
+                } else if (pos >= creditsAt && !nextDismissed) {
                     if (!ui.nextCard) {
                         ui.nextCard = true
-                        ui.stillWatching = autoChain >= 3 && !userInteracted
-                        ui.countdown = if (ui.stillWatching) -1 else 10
+                        ui.stillWatching = Store.autoNext && autoChain >= 3 && !userInteracted
+                        ui.countdown = if (!Store.autoNext || ui.stillWatching) -1 else 10
                         countdownAt = now
                     }
                 } else if (pos < creditsAt - 5_000 && ui.nextCard) {
                     ui.nextCard = false
                 }
-                if (ui.nextCard && ui.countdown > 0 && ui.playing && now - countdownAt >= 1_000) {
+                if (Store.autoNext && !ui.sleepEndOfEp && ui.nextCard && ui.countdown > 0 && ui.playing && now - countdownAt >= 1_000) {
                     countdownAt = now
                     ui.countdown -= 1
                     if (ui.countdown == 0) playNext(auto = true)
